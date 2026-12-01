@@ -21,6 +21,10 @@ class SentMessage:
     posted_at: datetime
     preview: str
     deleted: bool = False
+    requested_by: str = ""
+    """User ID of whoever ran the command that produced the message, if a command did."""
+    recipients: tuple[str, ...] = ()
+    """User IDs the command mentioned."""
 
 
 class SentMessageStore:
@@ -51,6 +55,8 @@ class SentMessageStore:
                 native_id=sent.id,
                 posted_at=datetime.now(UTC),
                 preview=" ".join(content.split())[:80],
+                requested_by=str(original.metadata.get("requested_by", "")),
+                recipients=tuple(original.metadata.get("recipients", ())),
             )
             self._store.put(self.namespace, key, record)
             records = sorted(self._store.records(self.namespace), key=lambda item: (item.value.posted_at, item.key), reverse=True)
@@ -62,8 +68,18 @@ class SentMessageStore:
         record = self._store.get(self.namespace, message_id)
         return record if isinstance(record, SentMessage) and record.backend == backend else None
 
-    def page(self, backend: str, before: str = "") -> tuple[list[SentMessage], str]:
+    def page(self, backend: str, before: str = "", *, sender: str = "", recipient: str = "") -> tuple[list[SentMessage], str]:
+        """Return up to five records, newest first, and the cursor for the next page.
+
+        ``sender`` and ``recipient`` keep records whose command was run by, or
+        mentioned, that user ID. Records written before these fields existed
+        match neither.
+        """
         records = [item.value for item in self._store.records(self.namespace) if item.value.backend == backend]
+        if sender:
+            records = [item for item in records if getattr(item, "requested_by", "") == sender]
+        if recipient:
+            records = [item for item in records if recipient in getattr(item, "recipients", ())]
         records.sort(key=lambda item: (item.posted_at, item.id), reverse=True)
         if before:
             cursor = self.get(before, backend)

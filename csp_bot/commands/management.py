@@ -29,6 +29,78 @@ log = getLogger(__name__)
 _KINDS: dict[str, PermissionKind] = {"admin": "admins", "allow": "allowed", "deny": "denied"}
 _LABELS = {"admins": "admins", "allowed": "allowed users", "denied": "denied users"}
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s:]+\.[^@\s:]+$")
+_LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40, "critical": 50}
+# The level in a log line such as "[...][thread][logger][INFO]: text", possibly wrapped in color codes.
+_LOG_LEVEL = re.compile(r"\]\[(?:\x1b\[[0-9;]*m)?(DEBUG|INFO|WARNING|ERROR|CRITICAL)(?:\x1b\[[0-9;]*m)?\]")
+_LOG_WINDOW = 65_536
+_FILTERED_LOG_WINDOW = 4 * 1024 * 1024
+
+
+def _take_filters(command: BotCommand, args: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Split ``--level``, ``--from``, and ``--to`` off the arguments.
+
+    A user filter takes the next tagged user, in the order they were tagged,
+    or else the next argument as a user ID.
+
+    Raises:
+        ValueError: For a filter without a usable value.
+    """
+    filters: dict[str, str] = {}
+    tagged = [user.id for user in command.targets if user.id]
+    rest: list[str] = []
+    remaining = list(args)
+    while remaining:
+        token = remaining.pop(0)
+        if token not in ("--level", "--from", "--to"):
+            rest.append(token)
+            continue
+        key = token[2:]
+        if key == "level":
+            if not remaining or remaining[0].lower() not in _LEVELS:
+                raise ValueError(f"--level takes one of {', '.join(_LEVELS)}")
+            filters[key] = remaining.pop(0).lower()
+        elif tagged:
+            filters[key] = tagged.pop(0)
+        elif remaining and remaining[0].startswith("@") and ":" not in remaining[0]:
+            # A tag the backend could not resolve to a user, such as a Telegram
+            # @username the bot has not seen. Matrix IDs also start with @ but contain a colon.
+            raise ValueError(f"Cannot find {remaining[0]}; tag them from the member list or give their user ID")
+        elif remaining and not remaining[0].startswith("--"):
+            filters[key] = remaining.pop(0)
+        else:
+            raise ValueError(f"--{key} takes a tagged user or a user ID")
+    return filters, rest
+
+
+def _read_log(path: str, lines: int, filters: dict[str, str]) -> tuple[list[str], bool]:
+    """Return the last ``lines`` log lines that match ``filters``, and whether the scan stopped short.
+
+    A line without a level, such as a traceback line, belongs to the entry
+    before it. Filters keep whole entries: at or above ``level``, and
+    containing every user ID in ``from`` and ``to``. Without filters only
+    the last 64 KiB is read; with them, up to 4 MiB.
+    """
+    window = _FILTERED_LOG_WINDOW if filters else _LOG_WINDOW
+    with Path(path).open("rb") as stream:
+        stream.seek(0, 2)
+        start = max(0, stream.tell() - window)
+        stream.seek(start)
+        text = stream.read(window).decode("utf-8", errors="replace").splitlines()
+    if start:
+        text = text[1:]
+    if not filters:
+        return text[-lines:], False
+    threshold = _LEVELS.get(filters.get("level", ""), 0)
+    users = [filters[key] for key in ("from", "to") if key in filters]
+    entries: list[tuple[int, list[str]]] = []
+    for line in text:
+        match = _LOG_LEVEL.search(line)
+        if match or not entries:
+            entries.append((_LEVELS[match.group(1).lower()] if match else 0, [line]))
+        else:
+            entries[-1][1].append(line)
+    kept = [line for level, entry in entries if level >= threshold and all(any(user in line for line in entry) for user in users) for line in entry]
+    return kept[-lines:], bool(start) and len(kept) < lines
 
 
 def _channel_type(value: object) -> str:
@@ -106,7 +178,7 @@ class LogsCommand(AdminCommand):
         return "Show recent bot logs in a DM with the bot or a configured log channel. Admin only."
 
     def usage(self) -> str:
-        return "/logs [lines: 1-200]"
+        return "/logs [lines: 1-200] [--level <level>] [--from <user>] [--to <user>]"
 
     def execute(self, command: BotCommand) -> Message:
         config = self._bot.config.management
@@ -116,24 +188,42 @@ class LogsCommand(AdminCommand):
             content = "Bot log retrieval is not configured."
         else:
             try:
-                lines = int(command.args[0]) if command.args else 50
-                if len(command.args) > 1 or not 1 <= lines <= 200:
-                    raise ValueError
-            except ValueError:
-                content = f"Usage: {self.usage()}"
+                lines, filters = self._arguments(command)
+            except ValueError as exc:
+                content = f"{exc}Usage: {self.usage()}"
             else:
                 try:
-                    with Path(config.log_file).open("rb") as stream:
-                        stream.seek(0, 2)
-                        stream.seek(max(0, stream.tell() - 65_536))
-                        tail = "\n".join(stream.read(65_536).decode("utf-8", errors="replace").splitlines()[-lines:])
+                    found, stopped_short = _read_log(config.log_file, lines, filters)
+                    tail = "\n".join(found)
                     if len(tail) > 3000:
                         tail = "[truncated]\n" + tail[-3000:]
-                    content = FormattedMessage(content=[CodeBlock(content=tail or "Log file is empty.")]).render_for(command.backend)
+                    if not tail:
+                        tail = "No log lines match." if filters else "Log file is empty."
+                    if stopped_short:
+                        tail += f"\n[searched the last {_FILTERED_LOG_WINDOW // (1024 * 1024)} MiB; {len(found)} matching lines]"
+                    content = FormattedMessage(content=[CodeBlock(content=tail)]).render_for(command.backend)
                 except OSError:
                     log.exception("Cannot read configured bot log file")
                     content = "Bot log file is unavailable."
         return Message(content=content, channel=command.channel, backend=command.backend)
+
+    @staticmethod
+    def _arguments(command: BotCommand) -> tuple[int, dict[str, str]]:
+        """Return the line count and filters.
+
+        Raises:
+            ValueError: With the problem as a sentence, or empty when only the usage applies.
+        """
+        try:
+            filters, rest = _take_filters(command, list(command.args))
+        except ValueError as exc:
+            raise ValueError(f"{exc}. ") from None
+        if len(rest) > 1 or (rest and not rest[0].isdigit()):
+            raise ValueError("")
+        lines = int(rest[0]) if rest else 50
+        if not 1 <= lines <= 200:
+            raise ValueError("")
+        return lines, filters
 
 
 class MessagesCommand(AdminCommand):
@@ -144,21 +234,35 @@ class MessagesCommand(AdminCommand):
         return "Messages"
 
     def help(self) -> str:
-        return "Browse recent bot messages across rooms, then edit or delete by catalog ID. Admin only."
+        return (
+            "Browse recent bot messages across rooms, then edit or delete by catalog ID. "
+            "--from keeps replies to commands that user ran, and --to keeps replies that mentioned them. Admin only."
+        )
 
     def usage(self) -> str:
-        return "/messages [list [before-id] | edit <id> <text> | delete <id>]"
+        return "/messages [list [before-id] [--from <user>] [--to <user>] | edit <id> <text> | delete <id>]"
 
     def execute(self, command: BotCommand) -> Message:
         content = f"Usage: {self.usage()}"
         args = command.args or ("list",)
+        filters: dict[str, str] = {}
+        if args[0] == "list":
+            try:
+                filters, rest = _take_filters(command, list(args))
+                if "level" in filters:
+                    raise ValueError("--level applies to /logs")
+            except ValueError as exc:
+                return Message(content=f"{exc}. Usage: {self.usage()}", channel=command.channel, backend=command.backend)
+            args = tuple(rest)
         if command.channel_id not in self._bot.config.management.message_channels.get(command.backend, set()) and not self._in_direct_message(
             command
         ):
             content = "Use a direct message with the bot or a configured message management channel."
         elif args[0] == "list" and len(args) <= 2:
             try:
-                records, cursor = self._bot._sent_messages.page(command.backend, args[1] if len(args) == 2 else "")
+                records, cursor = self._bot._sent_messages.page(
+                    command.backend, args[1] if len(args) == 2 else "", sender=filters.get("from", ""), recipient=filters.get("to", "")
+                )
                 lines = [f"Recent bot messages ({command.backend}), newest first:"]
                 for record in records:
                     room = f"{record.channel_name} ({record.channel_id})" if record.channel_name else record.channel_id
@@ -167,6 +271,11 @@ class MessagesCommand(AdminCommand):
                         [
                             f"ID: {record.id} | {record.posted_at.isoformat(timespec='seconds')} | {status}",
                             f"Room: {room} | Native ID: {record.native_id}",
+                            *(
+                                [f"From: {record.requested_by} | To: {', '.join(record.recipients) or '-'}"]
+                                if getattr(record, "requested_by", "")
+                                else []
+                            ),
                             record.preview,
                             "",
                         ]
@@ -174,7 +283,7 @@ class MessagesCommand(AdminCommand):
                 if not records:
                     lines.append("No recorded messages on this page.")
                 if cursor:
-                    lines.append(f"Next: /messages list {cursor}")
+                    lines.append(" ".join(["Next: /messages list", cursor, *(f"--{key} {value}" for key, value in filters.items())]))
                 lines.append("Actions: /messages edit <ID> <text> | /messages delete <ID>")
                 content = FormattedMessage(content=[CodeBlock(content="\n".join(lines))]).render_for(command.backend)
             except ValueError as exc:
