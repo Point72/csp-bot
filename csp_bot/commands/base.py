@@ -26,6 +26,9 @@ class BaseCommand(ABC):
     admin: bool = False
     """Only management admins may run the command, and only they see it in /help."""
 
+    aliases: tuple[str, ...] = ()
+    """Other names that run the command, without the leading slash."""
+
     @staticmethod
     @abstractmethod
     def kind() -> CommandVariant:
@@ -149,6 +152,8 @@ class BaseCommandModel(BaseModel):
     command: type[BaseCommand]
     admin: bool | None = None
     """Override the command's ``admin`` flag. None keeps the command's own default."""
+    aliases: tuple[str, ...] | None = None
+    """Override the command's aliases. None keeps the command's own."""
 
     def create_command(self) -> BaseCommand:
         """Create the configured command."""

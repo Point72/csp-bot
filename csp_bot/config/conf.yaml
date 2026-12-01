@@ -32,6 +32,8 @@ gateway:
     - /commands/whoami
     - /commands/logs
     - /commands/messages
+    - /commands/perms
+    - /commands/link
   settings:
     PORT: ${port}
 

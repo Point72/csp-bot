@@ -6,6 +6,7 @@ the executor, and the legacy adapter.
 """
 
 import asyncio
+from typing import Any
 
 import pytest
 from chatom import Channel, Message, User
@@ -22,7 +23,7 @@ from csp_bot.structs import BotCommand, CommandVariant
 
 def _make_ctx(**overrides) -> CommandContext:
     """Build a CommandContext with sensible defaults."""
-    defaults = {
+    defaults: dict[str, Any] = {
         "command_name": "test",
         "source": User(id="U1", name="alice"),
         "targets": [User(id="U2", name="bob")],

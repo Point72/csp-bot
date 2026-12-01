@@ -93,7 +93,8 @@ class HelpCommand(ReplyCommand):
         self,
         command: BotCommand,
         commands: Mapping[str, Any] | None = None,
-        is_admin: Callable[[str, str], bool] | None = None,
+        may_run: Callable[[str, str, str, Any], bool] | None = None,
+        resolve: Callable[[str], str] | None = None,
     ) -> Message | None:
         log.info(f"Help command: {command.command}")
 
@@ -107,16 +108,18 @@ class HelpCommand(ReplyCommand):
             if backends and command.backend not in backends:
                 continue
 
-            if command.args and cmd_key not in command.args:
+            if command.args and cmd_key not in {resolve(arg) if resolve else arg for arg in command.args}:
                 continue
 
-            # Admin commands are listed only for the admins allowed to run them.
-            if getattr(cmd_inst, "admin", False) and not (is_admin and is_admin(command.backend, command.source.id)):
+            # Commands are listed only for users allowed to run them.
+            if may_run is not None and not may_run(command.backend, command.source.id, cmd_key, cmd_inst):
+                continue
+            if may_run is None and getattr(cmd_inst, "admin", False):
                 continue
 
             rows.append(
                 {
-                    "Command": f"/{cmd_key}",
+                    "Command": ", ".join(f"/{name}" for name in (cmd_key, *getattr(cmd_inst, "aliases", ()))),
                     "Name": _command_name(cmd_inst),
                     "Info": _command_help(cmd_inst),
                 }

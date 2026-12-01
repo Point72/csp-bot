@@ -75,8 +75,8 @@ commands, and nested scheduling commands return an error without creating a job
 or executing the inner command. Legacy inline timing flags and hyphen-separated
 cron fields are rejected; cron ranges such as `1-5` remain valid.
 
-Users can list/remove their own schedules on the current backend. Configured
-backend admins can also list/remove other users' schedules. Removing a schedule
+Users can list/remove their own schedules on the current backend. Bot admins
+and admins of `/schedule` can also list/remove other users' schedules. Removing a schedule
 prevents subsequent occurrences even if an alarm is already armed. Removing a
 recurring schedule does not cancel an occurrence that has already started.
 
@@ -104,19 +104,21 @@ configured persistent state store.
 
 ## Management commands
 
-The default configuration includes `/whoami`, `/logs`, and `/messages`.
+The default configuration includes `/whoami`, `/logs`, `/messages`, `/perms`, and `/link`.
 
-| Command                      | Access                                                                 | Behavior                                                                                                                           |
-| ---------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `/whoami`                    | Any authorized bot user                                                | Show backend, user ID, channel ID, and management role.                                                                            |
-| `/logs [lines]`              | Admin, in a DM with the bot or a configured log channel                | Show the last 50 lines by default; accept 1-200 lines, reading at most 64 KiB and displaying at most 3,000 characters of log text. |
-| `/messages list [before-id]` | Admin, in a DM with the bot or a configured message management channel | Browse recent bot sends across rooms on the invoking backend, five per page.                                                       |
-| `/messages edit <id> <text>` | Admin, in a DM with the bot or a configured message management channel | Replace the text of a recorded message.                                                                                            |
-| `/messages delete <id>`      | Admin, in a DM with the bot or a configured message management channel | Delete one recorded message.                                                                                                       |
+| Command                                             | Access                                                                 | Behavior                                                                                                                           |
+| --------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `/whoami`                                           | Any authorized bot user                                                | Show backend, user ID, channel ID, management role, and identity.                                                                  |
+| `/logs [lines]`                                     | Admin, in a DM with the bot or a configured log channel                | Show the last 50 lines by default; accept 1-200 lines, reading at most 64 KiB and displaying at most 3,000 characters of log text. |
+| `/messages list [before-id]`                        | Admin, in a DM with the bot or a configured message management channel | Browse recent bot sends across rooms on the invoking backend, five per page.                                                       |
+| `/messages edit <id> <text>`                        | Admin, in a DM with the bot or a configured message management channel | Replace the text of a recorded message.                                                                                            |
+| `/messages delete <id>`                             | Admin, in a DM with the bot or a configured message management channel | Delete one recorded message.                                                                                                       |
+| `/perms [command]`                                  | Bot admin, or an admin of the command                                  | List admins, allowed users, and denied users for the bot or one command.                                                           |
+| `/perms <kind> <add\|remove> <users> [command]`     | Bot admin, or an admin of the command                                  | Change permissions. `kind` is `admin`, `allow`, or `deny`; users are mentions or user IDs.                                         |
+| `/perms identities`, `/perms link`, `/perms unlink` | Bot admin                                                              | List identities, or link and unlink accounts and email addresses.                                                                  |
+| `/link [code\|remove]`                              | Anyone, with the code issued in a direct message                       | Link this account to another of yours.                                                                                             |
 
-Management administrators are configured by backend and user ID. Display names
-and membership in a log channel do not grant admin access. Empty admin lists
-deny management access. `/whoami` supplies the IDs needed for configuration.
+Admins and other permissions are described under [Permissions](#permissions).
 
 Any command can be made admin-only by setting `admin: true` on its command
 model. Admin-only commands follow the same rules as `/logs` and `/messages`:
@@ -140,9 +142,6 @@ modules:
   bot:
     config:
       management:
-        admin_users:
-          slack: ["U01234567"]
-          discord: ["123456789012345678"]
         log_channels:
           slack: ["C01234567"]
         message_channels:
@@ -181,8 +180,8 @@ evicted. An expired cursor returns an error with instructions to restart listing
 The catalog records successful adapter sends and separate attachment uploads,
 plus local agent sends and uploads, including generated files, images, and GIFs.
 It retains the latest 1,000 entries across backends. It starts empty and does not
-backfill platform history. It is in memory by default; `Bot.set_state_store()`
-also configures catalog persistence through the existing state-store interface.
+backfill platform history. It is in memory by default and is kept in the
+`state_store` when one is configured.
 Observing sends does not depend on a platform message-history API.
 
 Message management requires a configured admin, in a one-to-one DM with the bot
@@ -211,11 +210,102 @@ remain separate.
 | IRC      | Not supported, because IRC messages cannot be edited or deleted.                                   |
 
 Local agent commands, including `/ask`, also expose `delete_message` only to
-configured management admins. Existing channel and authorship checks still
+bot admins and admins of that command. Existing channel and authorship checks still
 apply. External MCP services enforce their own authorization.
 
 Custom command lists can register these models from `csp_bot.commands`:
 `WhoamiCommandModel`, `LogsCommandModel`, and `MessagesCommandModel`.
+
+## Permissions
+
+Permissions name people and accounts, never display names. `/whoami` shows the
+IDs to use. An entry in a permission list is one of:
+
+- `"backend:user_id"`, such as `"slack:U01234567"`, for one account;
+- `"backend:*"`, for everyone on that backend;
+- the name of an identity, for one person's accounts on every backend;
+- `_target_: chatom.Account` with `backend` and `id`, the typed form of `"backend:user_id"`;
+- `_target_: chatom.LinkedIdentity` with `refs`, an unnamed person written inline.
+
+The bot and each command have three lists:
+
+- `admins`: bot admins may run every command, including admin-only ones, and
+  change any permission. An admin of a command may run it and change its
+  permissions.
+- `denied`: these people may not use the bot, or the command. Admins are not
+  affected.
+- `allowed`: if the list is not empty, only these people may use the bot, or
+  the command. Add `"discord:*"` to keep a backend open to everyone.
+
+Admins are checked first, then denied users, then allowed users. Bot-wide
+allowed users combine with the members of `user_access_channels`. `/help` lists
+only the commands a user may run.
+
+```yaml
+modules:
+  bot:
+    config:
+      identities:
+        alice:
+          refs: ["slack:U01234567", "discord:123456789012345678", "irc:alice"]
+          email: alice@example.com
+      trusted_email_backends: [slack]
+      permissions:
+        admins: [alice]
+        denied: ["slack:U07654321"]
+        commands:
+          schedule:
+            allowed:
+              - alice
+              - _target_: chatom.Account
+                backend: symphony
+                id: "349026222366053"
+      state_store:
+        _target_: csp_bot.FsspecStateStore
+        url: file:///var/lib/csp-bot/state
+```
+
+### Identities
+
+An identity groups one person's accounts, so a permission given to the identity
+applies on every backend. An account belongs to at most one identity. Accounts
+are linked in four ways:
+
+- in `identities` in the configuration;
+- by a bot admin, with `/perms link <name> <users or emails>`;
+- by the person, with `/link`: it returns a one-time code in a direct message
+  with the bot, and sending `/link <code>` from another account links the two.
+  Whoever sends the code is linked, so it must stay private. It expires after
+  ten minutes. `/link remove` unlinks the current account;
+- by email: on a backend listed in `trusted_email_backends`, an account whose
+  email address matches an identity's `email` belongs to that identity. List
+  only backends that verify email addresses.
+
+IRC user IDs are nicknames, which anyone can take while they are free. Give an
+IRC account admin rights only on a network that protects nicknames.
+
+### Changing permissions from chat
+
+Configured permissions and identities are fixed. Admins can add to them from
+chat, and those changes are kept in the bot's `state_store`. Without a state
+store, `/perms` and `/link` can only list. Entries from the configuration cannot
+be removed from chat. A mentioned user who belongs to an identity is added by
+the identity's name.
+
+```text
+/perms
+/perms admin add @alice
+/perms deny add @bob schedule
+/perms allow remove discord:123456789012345678 schedule
+/perms identities
+/perms link alice @alice-on-this-backend alice@example.com
+/perms unlink alice slack:U01234567
+```
+
+A command can check whether the caller is a bot admin or an admin of that
+command, through `ctx.is_admin` for `Command` subclasses or `command.is_admin`
+for `BaseCommand` subclasses. That allows a command where anyone may list but
+only admins may submit; see the wiki's Writing Commands page.
 
 ## License
 

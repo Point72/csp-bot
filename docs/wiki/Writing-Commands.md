@@ -75,7 +75,9 @@ gateway:
 ```
 
 `gateway.commands` replaces the default command list, so include the built-ins you want to keep.
-To limit a command to management admins, set `admin = True` on the command class, or `admin: true` on its entry in the config.
+To limit a command to admins, set `admin = True` on the command class, or `admin: true` on its entry in the config.
+To give a command other names, set `aliases = ("hi",)` on the command class, or `aliases: [hi]` on its entry in the config; `/hi` then runs `/hello`.
+Aliases share the command's permissions and appear next to it in `/help`.
 Then start the bot, adding the config directory to both Hydra's search path and Python's import path:
 
 ```bash
@@ -95,3 +97,40 @@ The reply base class fixes how many users a command may tag and who gets mention
 | `ReplyToOtherCommand`  | one        | the tagged user    |
 | `ReplyToAllCommand`    | any number | all tagged users   |
 | `NoResponseCommand`    | none       | no reply           |
+
+## Limit part of a command to admins
+
+`command.is_admin` is true when the caller is a bot admin or an admin of this command.
+A command can use it to keep some subcommands open to everyone and others to admins.
+Here anyone can list jobs, but only admins can submit one:
+
+```python
+from chatom import Message
+
+from csp_bot.commands import ReplyCommand
+from csp_bot.structs import BotCommand
+
+
+class JobsCommand(ReplyCommand):
+    def command(self) -> str:
+        return "jobs"
+
+    def name(self) -> str:
+        return "Jobs"
+
+    def help(self) -> str:
+        return "List jobs, or submit one. Syntax: /jobs list | /jobs submit <name>"
+
+    def execute(self, command: BotCommand) -> Message:
+        if command.args[:1] == ("submit",):
+            if command.is_admin:
+                content = f"Submitted {' '.join(command.args[1:])}."
+            else:
+                content = "Only admins of /jobs can submit jobs."
+        else:
+            content = "No jobs are running."
+        return Message(content=content, channel=command.channel, metadata={"backend": command.backend})
+```
+
+Commands written as `Command` subclasses read the same flag from `ctx.is_admin`.
+Admins of `/jobs` are set in the bot's `permissions` config under `commands.jobs.admins`, or from chat by a bot admin with `/perms admin add @user jobs`.

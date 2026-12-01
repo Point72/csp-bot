@@ -31,7 +31,7 @@ _COMMAND_REGISTRY: dict[str, CommandEntry] = {}
 class CommandEntry:
     """Internal registry entry for a command."""
 
-    __slots__ = ("backends", "handler", "help", "is_class", "name", "usage")
+    __slots__ = ("aliases", "backends", "handler", "help", "is_class", "name", "usage")
 
     def __init__(
         self,
@@ -41,7 +41,9 @@ class CommandEntry:
         backends: list[str] | None = None,
         is_class: bool = False,
         usage: str = "",
+        aliases: tuple[str, ...] = (),
     ):
+        self.aliases = aliases
         self.name = name
         self.help = help
         self.handler = handler
@@ -56,6 +58,7 @@ def command(
     backends: list[str] | None = None,
     *,
     usage: str = "",
+    aliases: tuple[str, ...] = (),
 ) -> Callable:
     """Decorator to register a function as a bot command.
 
@@ -72,6 +75,7 @@ def command(
         help: Help text shown by the /help command.
         backends: List of backends this command supports. Empty = all.
         usage: Optional command syntax, without a label.
+        aliases: Other names that run the command, without the leading slash.
 
     Returns:
         The original function, registered in the global command registry.
@@ -91,6 +95,7 @@ def command(
             backends=backends,
             is_class=False,
             usage=usage,
+            aliases=tuple(aliases),
         )
         _COMMAND_REGISTRY[name] = entry
         # Stash metadata on the function for introspection
@@ -149,6 +154,9 @@ class Command(BaseModel):
     admin: bool = False
     """Only management admins may run the command, and only they see it in /help."""
 
+    aliases: tuple[str, ...] = ()
+    """Other names that run the command, without the leading slash."""
+
     def execute(self, ctx: CommandContext) -> Any:
         """Execute the command. Override in subclasses.
 
@@ -173,6 +181,8 @@ class CommandModel(BaseModel):
     command: type[Command] = Command
     admin: bool | None = None
     """Override the command's ``admin`` flag. None keeps the command's own default."""
+    aliases: tuple[str, ...] | None = None
+    """Override the command's aliases. None keeps the command's own."""
 
     def create_command(self) -> Command:
         """Create the configured command."""

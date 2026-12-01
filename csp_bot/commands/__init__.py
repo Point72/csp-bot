@@ -29,7 +29,18 @@ from .executor import execute_command_func
 from .framework import Command, CommandEntry, CommandModel, clear_registry, command, get_registered_commands
 from .help import HelpCommand, HelpCommandModel
 from .legacy import LegacyCommandAdapter
-from .management import LogsCommand, LogsCommandModel, MessagesCommand, MessagesCommandModel, WhoamiCommand, WhoamiCommandModel
+from .management import (
+    LinkCommand,
+    LinkCommandModel,
+    LogsCommand,
+    LogsCommandModel,
+    MessagesCommand,
+    MessagesCommandModel,
+    PermsCommand,
+    PermsCommandModel,
+    WhoamiCommand,
+    WhoamiCommandModel,
+)
 from .schedule import DelayCommand, DelayCommandModel, ScheduleCommand, ScheduleCommandModel
 from .status import StatusCommand, StatusCommandModel
 
@@ -48,11 +59,15 @@ __all__ = (
     "HelpCommand",
     "HelpCommandModel",
     "LegacyCommandAdapter",
+    "LinkCommand",
+    "LinkCommandModel",
     "LogsCommand",
     "LogsCommandModel",
     "MessagesCommand",
     "MessagesCommandModel",
     "NoResponseCommand",
+    "PermsCommand",
+    "PermsCommandModel",
     "ReplyCommand",
     "ReplyToAllCommand",
     "ReplyToAuthorCommand",

@@ -124,7 +124,7 @@ def test_help_lists_admin_commands_only_for_admins(user_id, listed):
     response = HelpCommand().execute(
         command,
         {**_commands(), "logs": LogsCommand()},
-        is_admin=lambda backend, user: backend == "slack" and user == "admin1",
+        may_run=lambda backend, user, name, runner: not getattr(runner, "admin", False) or (backend == "slack" and user == "admin1"),
     )
 
     assert response is not None

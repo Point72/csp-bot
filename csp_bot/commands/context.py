@@ -50,6 +50,7 @@ class CommandContext(Generic[Deps]):
         backend: Backend identifier ("slack", "symphony", etc.).
         bot: Bot metadata.
         deps: Injected dependencies.
+        is_admin: Whether the source is a bot admin or an admin of this command.
     """
 
     __slots__ = (
@@ -60,6 +61,7 @@ class CommandContext(Generic[Deps]):
         "channel",
         "command_name",
         "deps",
+        "is_admin",
         "message",
         "source",
         "targets",
@@ -78,6 +80,7 @@ class CommandContext(Generic[Deps]):
         backend: str,
         bot: BotInfo,
         deps: Any = None,
+        is_admin: bool = False,
     ):
         self.command_name = command_name
         self.source = source
@@ -89,6 +92,7 @@ class CommandContext(Generic[Deps]):
         self.backend = backend
         self.bot = bot
         self.deps = deps
+        self.is_admin = is_admin
 
     @property
     def target(self) -> User | None:

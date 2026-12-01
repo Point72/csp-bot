@@ -4,8 +4,11 @@ This module provides configuration classes that wrap chatom's
 backend-specific configurations with bot-specific settings.
 """
 
+from typing import Any
+
 from ccflow import BaseModel
-from pydantic import Field
+from chatom import LinkedIdentity
+from pydantic import Field, field_validator
 
 from .backends import (
     DiscordConfig as ChatomDiscordConfig,
@@ -16,6 +19,7 @@ from .backends import (
     TelegramConfig as ChatomTelegramConfig,
     ZulipConfig as ChatomZulipConfig,
 )
+from .permissions import Permissions
 
 __all__ = (
     "BackendConfig",
@@ -133,17 +137,13 @@ class MatrixConfig(BackendConfig):
 
 
 class ManagementConfig(BaseModel):
-    """Explicit backend-scoped administrators and log access."""
+    """Log access and cross-room message management."""
 
-    admin_users: dict[str, set[str]] = Field(default_factory=dict, description="Backend name to administrator user IDs. Empty denies access.")
     log_channels: dict[str, set[str]] = Field(default_factory=dict, description="Backend name to channel IDs permitted to receive logs.")
     message_channels: dict[str, set[str]] = Field(
         default_factory=dict, description="Backend name to channels permitted for cross-room message management."
     )
     log_file: str | None = Field(default=None, description="Operator-configured bot log file. None disables log retrieval.")
-
-    def is_admin(self, backend: str, user_id: str) -> bool:
-        return bool(user_id) and user_id in self.admin_users.get(backend, set())
 
 
 class BotConfig(BaseModel):
@@ -161,6 +161,30 @@ class BotConfig(BaseModel):
     irc: IRCConfig | None = None
     matrix: MatrixConfig | None = None
     management: ManagementConfig = Field(default_factory=ManagementConfig)
+    permissions: Permissions = Field(default_factory=Permissions, description="Admins, allowed users, and denied users, for the bot and per command.")
+    identities: dict[str, LinkedIdentity] = Field(
+        default_factory=dict,
+        description="People by name, each with their accounts on any backend. Permission entries can name them.",
+    )
+    trusted_email_backends: set[str] = Field(
+        default_factory=set,
+        description="Backends whose user email addresses are verified, so an account there matches the identity with the same email.",
+    )
+    state_store: Any = Field(
+        default=None,
+        description="StateStore for schedules, the sent-message catalog, and permission changes made with /perms. None keeps them in memory.",
+    )
+
+    @field_validator("identities")
+    @classmethod
+    def _name_identities(cls, identities: dict[str, LinkedIdentity]) -> dict[str, LinkedIdentity]:
+        for name, identity in identities.items():
+            if ":" in name:
+                raise ValueError(f"Identity name {name!r} may not contain ':'")
+            if identity.name and identity.name != name:
+                raise ValueError(f"Identity {name!r} is named {identity.name!r}")
+            identity.name = name
+        return identities
 
     ratelimit_seconds: float = Field(
         default=1.0,
