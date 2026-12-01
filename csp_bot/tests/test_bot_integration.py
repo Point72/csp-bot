@@ -1302,3 +1302,11 @@ class TestSendChannelOptIn:
 
     def test_send_can_be_enabled(self):
         assert BotConfig(allow_send_messages=True).allow_send_messages is True
+
+
+def test_replies_that_run_no_command_are_limited_per_user():
+    bot = Bot(config=BotConfig())
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    assert [bot._may_reply("slack", "u1", start + timedelta(seconds=i)) for i in range(4)] == [True, True, True, False]
+    assert bot._may_reply("slack", "u2", start + timedelta(seconds=3))
+    assert bot._may_reply("slack", "u1", start + timedelta(seconds=6))

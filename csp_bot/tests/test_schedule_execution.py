@@ -4,8 +4,9 @@ from unittest.mock import patch
 import csp
 import pytest
 from chatom import Channel, Message, User
+from pydantic import BaseModel
 
-from csp_bot import BaseCommandModel, Bot, BotCommand, BotConfig, Command, CommandModel, Permissions, ReplyCommand
+from csp_bot import BaseCommand, BaseCommandModel, Bot, BotCommand, BotConfig, Command, CommandModel, Permissions, ReplyCommand
 from csp_bot.commands import DelayCommandModel, EchoCommandModel, HelpCommandModel, ScheduleCommandModel
 from csp_bot.persistence import FsspecStateStore
 
@@ -258,3 +259,45 @@ def test_only_owner_or_backend_admin_can_remove_schedule():
     bot.config.permissions = Permissions(admins=["slack:other"])
     assert "Removed schedule" in bot._execute_command(remove, now=NOW)[0].content
     assert bot._schedule_store.get(schedule_id) is None
+
+
+class _CountArgs(BaseModel):
+    times: int
+
+
+class _CountCommand(ReplyCommand):
+    args_model = _CountArgs
+
+    def command(self):
+        return "countdown"
+
+    def name(self):
+        return "Countdown"
+
+    def help(self):
+        return "Count down."
+
+    def execute(self, command):
+        return Message(content="ran", channel=command.channel)
+
+
+class _CountCommandModel(BaseCommandModel):
+    command: type[BaseCommand] = _CountCommand
+
+
+@pytest.mark.parametrize("text", ["/delay 1h -- /countdown many", "/schedule add --cron '* * * * *' -- /countdown"])
+def test_inner_arguments_are_checked_when_scheduling(text):
+    bot = _bot()
+    bot.load_commands([_CountCommandModel()])
+    commands, messages = _create(bot, text)
+    assert commands == []
+    assert "Cannot schedule: /countdown times:" in messages[0].content
+    assert "(usage: /countdown <times>)" in messages[0].content
+    assert bot._schedule_store.records() == []
+
+
+def test_valid_inner_arguments_are_scheduled():
+    bot = _bot()
+    bot.load_commands([_CountCommandModel()])
+    commands, _ = _create(bot, "/delay 1h -- /countdown 3")
+    assert [command.args for command in commands] == [("3",)]

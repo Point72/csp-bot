@@ -109,6 +109,7 @@ class Bot(GatewayModule):
     _bot_names: dict[Backend, str] = PrivateAttr(default_factory=dict)
     _bot_handles: dict[Backend, str] = PrivateAttr(default_factory=dict)
     _recent_commands: dict[tuple, deque[datetime]] = PrivateAttr(default_factory=dict)
+    _recent_replies: dict[tuple[str, str], deque[datetime]] = PrivateAttr(default_factory=dict)
     _burst_notified: set[tuple] = PrivateAttr(default_factory=set)
     _deps: Any = PrivateAttr(default=None)
     _thread: threading.Thread | None = PrivateAttr(None)
@@ -667,6 +668,22 @@ class Bot(GatewayModule):
                 if alias in self._commands or alias in self._aliases:
                     raise ValueError(f"Alias /{alias} for /{command_name} is already a command or alias")
                 self._aliases[alias] = command_name
+        self._check_permission_names()
+
+    def _check_permission_names(self) -> None:
+        """Warn about permission entries that refer to nothing, since they are otherwise ignored."""
+        permissions = self.permissions()
+        for name in permissions.commands:
+            if name in self._aliases:
+                log.warning(
+                    "Permissions for /%s are ignored: it is an alias of /%s, so key them by /%s", name, self._aliases[name], self._aliases[name]
+                )
+            elif name not in self._commands:
+                log.warning("Permissions for /%s are ignored: no command by that name is loaded", name)
+        for scope in [permissions, *permissions.commands.values()]:
+            for entry in scope.admins + scope.allowed + scope.denied:
+                if isinstance(entry, str) and ":" not in entry and self._identities.identity_named(entry) is None:
+                    log.warning("Permission entry %r names no identity; use an identity name or backend:user_id", entry)
 
     def resolve_command(self, name: str) -> str:
         """Return the command name that ``name`` refers to, following aliases."""
@@ -796,9 +813,10 @@ class Bot(GatewayModule):
                     log.info("Ignoring message (not to bot)")
                     return
 
+                author_id = (msg.author.id if msg.author else msg.author_id) or ""
                 if not self._is_authorized(msg, backend):
                     config = self._configs.get(backend)
-                    if config and config.unauthorized_msg:
+                    if config and config.unauthorized_msg and self._may_reply(backend, author_id):
                         response = self._create_response_message(
                             content=config.unauthorized_msg,
                             channel_id=channel_id,
@@ -809,7 +827,8 @@ class Bot(GatewayModule):
 
                 commands = self._extract_commands(msg, backend, channel_id, text, mentions)
                 if isinstance(commands, Message):
-                    csp.output(direct_reply=commands)
+                    if self._may_reply(backend, author_id):
+                        csp.output(direct_reply=commands)
                 elif commands:
                     csp.output(bot_commands=commands if isinstance(commands, list) else [commands])
 
@@ -1473,6 +1492,21 @@ class Bot(GatewayModule):
     def _command_fingerprint(cmd: BotCommand) -> tuple:
         user_id = cmd.source.id if cmd.source is not None else ""
         return cmd.backend, user_id, cmd.channel_id, cmd.command, tuple(cmd.args or ()), tuple(sorted(user.id for user in cmd.targets or ()))
+
+    def _may_reply(self, backend: str, user_id: str, now: datetime | None = None) -> bool:
+        """Whether to answer a message that runs no command, such as an unknown command.
+
+        These replies skip the command burst check, so each user gets at most
+        three of them in five seconds, the same budget as a repeated command.
+        """
+        now = now or datetime.now(UTC)
+        recent = self._recent_replies.setdefault((backend, user_id), deque())
+        while recent and now - recent[0] >= timedelta(seconds=5):
+            recent.popleft()
+        if len(recent) >= 3:
+            return False
+        recent.append(now)
+        return True
 
     def _burst_error(self, cmd: BotCommand, now: datetime | None) -> str | None:
         now = now or datetime.now(UTC)
