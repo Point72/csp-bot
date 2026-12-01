@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
 
 class ScheduleCommand(ReplyCommand):
+    category = "Scheduling"
+    examples = ('/schedule add --cron "0 9 * * 1-5" -- /status', "/schedule list", "/schedule remove <id>")
     raw_args = True
     _bot: "Bot"
 
@@ -116,6 +118,8 @@ class ScheduleCommand(ReplyCommand):
 
 
 class DelayCommand(ScheduleCommand):
+    examples = ("/delay 10m -- /echo Stand up",)
+
     def command(self) -> str:
         return "delay"
 

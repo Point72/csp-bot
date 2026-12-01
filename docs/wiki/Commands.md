@@ -11,14 +11,20 @@ Most commands accept their own arguments, and many can be redirected to another 
 
 ## Built-in commands
 
-| Name     | Command     | Description                                                    |
-| :------- | :---------- | :------------------------------------------------------------- |
-| Help     | `/help`     | Get help with bot commands. Syntax: `/help [command]`          |
-| Echo     | `/echo`     | Echo a message. Syntax: `/echo <message> [/channel <channel>]` |
-| Schedule | `/schedule` | Schedule a command to run later or on a cron schedule          |
-| Status   | `/status`   | Display system status. Syntax: `/status [/channel <channel>]`  |
+| Name     | Command     | Description                                                                          |
+| :------- | :---------- | :----------------------------------------------------------------------------------- |
+| Help     | `/help`     | List the commands you can use, or show the details of one. Syntax: `/help [command]` |
+| Echo     | `/echo`     | Echo a message. Syntax: `/echo <message> [/channel <channel>]`                       |
+| Schedule | `/schedule` | Schedule a command to run later or on a cron schedule                                |
+| Status   | `/status`   | Display system status. Syntax: `/status [/channel <channel>]`                        |
 
 Which commands a bot exposes is controlled by configuration; see [Configuration](Configuration).
+
+`/help` lists each command on one line, grouped by category. `/help <command>` shows its description, usage, arguments, aliases, and examples.
+
+An unknown command gets the reply "Unrecognized command - call `/help` to see commands".
+Set `reply_to_unknown_commands: false` in the bot config to send nothing instead.
+Tagging the bot without a command still shows `/help`.
 
 ## More commands
 

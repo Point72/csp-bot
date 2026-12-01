@@ -186,6 +186,11 @@ class BotConfig(BaseModel):
             identity.name = name
         return identities
 
+    reply_to_unknown_commands: bool = Field(
+        default=True,
+        description="Answer an unknown command with 'Unrecognized command - call /help to see commands'. Off sends nothing.",
+    )
+
     ratelimit_seconds: float = Field(
         default=1.0,
         description="Minimum seconds between message outputs.",

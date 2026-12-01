@@ -134,3 +134,52 @@ class JobsCommand(ReplyCommand):
 
 Commands written as `Command` subclasses read the same flag from `ctx.is_admin`.
 Admins of `/jobs` are set in the bot's `permissions` config under `commands.jobs.admins`, or from chat by a bot admin with `/perms admin add @user jobs`.
+
+## Describe a command and type its arguments
+
+Everything in this section is optional; a command without it keeps working as before.
+
+- `summary`: the line `/help` lists for the command. Without it, `/help` uses the first sentence of `help()`.
+- `category`: the heading `/help` lists the command under. Without it, the command is listed under General. A config entry can override it with `category:`.
+- `examples`: invocations that `/help <command>` shows.
+- `args_model`: a pydantic model. The bot parses the arguments into it before `execute()`, which reads the result as `command.params` (or `ctx.params` for `Command` subclasses and `@command` functions). If the arguments do not validate, the bot replies with the errors and the usage line and does not run the command. Without a `usage()`, the usage line is generated from the model.
+
+Arguments fill the model's fields in declaration order, as `name=value`, or as `--name value`; a `bool` field is set with a bare `--name`, and a `list` field takes the remaining positional arguments. These can be mixed, and an underscore in a field name can be written as a dash.
+
+```python
+from pydantic import BaseModel, Field
+
+from chatom import Message
+
+from csp_bot.commands import ReplyCommand
+from csp_bot.structs import BotCommand
+
+
+class ConvertArgs(BaseModel):
+    value: float = Field(description="The amount to convert")
+    unit: str = Field(description="The unit to convert from")
+    to: str = Field(description="The unit to convert to")
+
+
+class ConvertCommand(ReplyCommand):
+    category = "Utility"
+    args_model = ConvertArgs
+    examples = ("/convert 5 km mi", "/convert 72 F to=C")
+
+    def command(self) -> str:
+        return "convert"
+
+    def name(self) -> str:
+        return "Convert"
+
+    def help(self) -> str:
+        return "Convert between units of length, mass, and temperature."
+
+    def execute(self, command: BotCommand) -> Message:
+        args = command.params
+        assert isinstance(args, ConvertArgs)
+        ...
+```
+
+`/help convert` then shows the description, `Usage: /convert <value> <unit> <to>`, each argument with its type and description, and the examples.
+To write that page yourself, override `help_message()` and return a `chatom.format.FormattedMessage`; `/help` renders it for each platform.

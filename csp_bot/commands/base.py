@@ -9,8 +9,12 @@ from typing import Union
 
 from ccflow import BaseModel
 from chatom import Message
+from chatom.format import FormattedMessage
+from pydantic import BaseModel as PydanticBaseModel
 
 from csp_bot.structs import Backend, BotCommand, BotMessage, CommandVariant
+
+from .describe import command_help_message, command_info
 
 
 class BaseCommand(ABC):
@@ -28,6 +32,19 @@ class BaseCommand(ABC):
 
     aliases: tuple[str, ...] = ()
     """Other names that run the command, without the leading slash."""
+
+    summary: str = ""
+    """One line for the /help listing. Empty uses the first sentence of help()."""
+
+    category: str = ""
+    """Heading the command is listed under in /help. Empty lists it under General."""
+
+    examples: tuple[str, ...] = ()
+    """Example invocations shown by /help <command>."""
+
+    args_model: type[PydanticBaseModel] | None = None
+    """If set, arguments are parsed into this model before execute(), which reads it as command.params.
+    Arguments that do not validate are answered with the errors and the usage line instead."""
 
     @staticmethod
     @abstractmethod
@@ -58,6 +75,14 @@ class BaseCommand(ABC):
     def usage(self) -> str:
         """Return optional command syntax, without a label."""
         return ""
+
+    def help_message(self) -> FormattedMessage:
+        """Return the detailed help that ``/help <command>`` shows.
+
+        The default is built from name(), help(), usage(), args_model,
+        aliases, examples, and admin. Override it for a custom page.
+        """
+        return command_help_message(command_info(self.command(), self))
 
     @abstractmethod
     def num_recipients(self) -> int:
@@ -154,6 +179,8 @@ class BaseCommandModel(BaseModel):
     """Override the command's ``admin`` flag. None keeps the command's own default."""
     aliases: tuple[str, ...] | None = None
     """Override the command's aliases. None keeps the command's own."""
+    category: str | None = None
+    """Override the command's /help category. None keeps the command's own."""
 
     def create_command(self) -> BaseCommand:
         """Create the configured command."""

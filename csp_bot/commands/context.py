@@ -51,6 +51,7 @@ class CommandContext(Generic[Deps]):
         bot: Bot metadata.
         deps: Injected dependencies.
         is_admin: Whether the source is a bot admin or an admin of this command.
+        params: The arguments parsed into the command's args_model, or None.
     """
 
     __slots__ = (
@@ -63,6 +64,7 @@ class CommandContext(Generic[Deps]):
         "deps",
         "is_admin",
         "message",
+        "params",
         "source",
         "targets",
     )
@@ -81,6 +83,7 @@ class CommandContext(Generic[Deps]):
         bot: BotInfo,
         deps: Any = None,
         is_admin: bool = False,
+        params: Any = None,
     ):
         self.command_name = command_name
         self.source = source
@@ -93,6 +96,7 @@ class CommandContext(Generic[Deps]):
         self.bot = bot
         self.deps = deps
         self.is_admin = is_admin
+        self.params = params
 
     @property
     def target(self) -> User | None:

@@ -55,9 +55,10 @@ def test_permissions_follow_the_command_not_the_alias(bot):
 
 
 def test_help_lists_aliases_and_accepts_them(bot):
-    listing = _run(bot, "/help permissions")
-    assert "/perms, /permissions" in listing
-    assert "/echo" not in listing
+    assert "`/perms`, `/permissions`" in _run(bot, "/help")
+    detail = _run(bot, "/help permissions")
+    assert detail.startswith("*/perms* (Permissions)")
+    assert "Also: `/permissions`" in detail
 
 
 def test_schedule_resolves_an_alias():

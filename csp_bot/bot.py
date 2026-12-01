@@ -30,6 +30,7 @@ import csp
 from chatom import Channel, IdentityMapper, LinkedIdentity, Message, User, mention_user_for_backend
 from chatom.base import parse_mentions
 from chatom.csp import BackendRunner
+from chatom.format import Code, FormattedMessage, LineBreak, Text
 from croniter import croniter
 from csp import Outputs, ts
 from pydantic import PrivateAttr
@@ -56,6 +57,8 @@ from .commands import (
     execute_command_func,
     get_registered_commands,
 )
+from .commands.arguments import ArgumentError, parse_arguments
+from .commands.describe import command_info
 from .commands.management import ManagementCommand, PermsCommand
 from .gateway import GatewayChannels, GatewayModule
 from .permissions import Permissions
@@ -104,6 +107,7 @@ class Bot(GatewayModule):
     _emails: dict[tuple[str, str], tuple[str, float]] = PrivateAttr(default_factory=dict)
     _bot_user_ids: dict[Backend, str] = PrivateAttr(default_factory=dict)
     _bot_names: dict[Backend, str] = PrivateAttr(default_factory=dict)
+    _bot_handles: dict[Backend, str] = PrivateAttr(default_factory=dict)
     _recent_commands: dict[tuple, deque[datetime]] = PrivateAttr(default_factory=dict)
     _burst_notified: set[tuple] = PrivateAttr(default_factory=set)
     _deps: Any = PrivateAttr(default=None)
@@ -343,7 +347,7 @@ class Bot(GatewayModule):
         messages_out = csp.flatten(
             [
                 csp.unroll(response_outputs.messages),
-                command_outputs.unauthorized_message,
+                command_outputs.direct_reply,
             ]
         )
 
@@ -628,6 +632,9 @@ class Bot(GatewayModule):
             aliases = getattr(model, "aliases", None)
             if aliases is not None:
                 command.aliases = tuple(aliases)
+            category = getattr(model, "category", None)
+            if category is not None:
+                command.category = category
             if isinstance(command, (ManagementCommand, ScheduleCommand)):
                 command._bot = self
             if AgentCommand is not None and isinstance(command, AgentCommand):
@@ -769,10 +776,11 @@ class Bot(GatewayModule):
             bot=bot_info,
             deps=self._deps,
             is_admin=cmd.is_admin,
+            params=cmd.params,
         )
 
     @csp.node
-    def _process_incoming_messages(self, msg: ts[Message]) -> Outputs(bot_commands=ts[[BotCommand]], unauthorized_message=ts[Message]):
+    def _process_incoming_messages(self, msg: ts[Message]) -> Outputs(bot_commands=ts[[BotCommand]], direct_reply=ts[Message]):
         """Process incoming messages to extract bot commands.
 
         Uses chatom's unified Message type and mention parsing.
@@ -796,11 +804,13 @@ class Bot(GatewayModule):
                             channel_id=channel_id,
                             backend=backend,
                         )
-                        csp.output(unauthorized_message=response)
+                        csp.output(direct_reply=response)
                     return
 
                 commands = self._extract_commands(msg, backend, channel_id, text, mentions)
-                if commands:
+                if isinstance(commands, Message):
+                    csp.output(direct_reply=commands)
+                elif commands:
                     csp.output(bot_commands=commands if isinstance(commands, list) else [commands])
 
             except Exception:
@@ -1008,6 +1018,12 @@ class Bot(GatewayModule):
             log.debug(f"[{backend}] Bot mentioned by name")
             return True, channel_id, content, mentioned_users
 
+        # Check for a mention by handle, which Telegram users type as @username
+        bot_handle = self._get_bot_handle(backend)
+        if bot_handle and re.search(rf"@{re.escape(bot_handle)}(?!\w)", content, re.IGNORECASE):
+            log.debug(f"[{backend}] Bot mentioned by handle")
+            return True, channel_id, content, mentioned_users
+
         log.debug(f"[{backend}] Message not to bot")
         return False, "", content, mentioned_users
 
@@ -1070,7 +1086,8 @@ class Bot(GatewayModule):
             if bot_info:
                 self._bot_user_ids[backend] = bot_info.id
                 self._bot_names[backend] = bot_info.name or bot_info.display_name or ""
-                log.info(f"Bot info for {backend}: id={bot_info.id}, name={self._bot_names[backend]}")
+                self._bot_handles[backend] = bot_info.handle or ""
+                log.info(f"Bot info for {backend}: id={bot_info.id}, name={self._bot_names[backend]}, handle={self._bot_handles[backend]}")
 
         try:
             asyncio.run_coroutine_threadsafe(_fetch(), loop).result()
@@ -1085,6 +1102,12 @@ class Bot(GatewayModule):
         # Try to fetch from API
         self._fetch_bot_info(backend)
         return self._bot_user_ids.get(backend)
+
+    def _get_bot_handle(self, backend: str) -> str | None:
+        """Get the bot's handle, such as its Telegram username, which can differ from its name."""
+        if backend not in self._bot_handles:
+            self._fetch_bot_info(backend)
+        return self._bot_handles.get(backend) or None
 
     def _get_bot_name(self, backend: str) -> str | None:
         """Get the bot's username for a backend.
@@ -1127,7 +1150,7 @@ class Bot(GatewayModule):
         mentions: list[User],
         *,
         prepare: bool = True,
-    ) -> BotCommand | list[BotCommand] | None:
+    ) -> BotCommand | list[BotCommand] | Message | None:
         """Extract bot commands from a message.
 
         Uses chatom's entity recognition to identify mentioned users.
@@ -1154,6 +1177,14 @@ class Bot(GatewayModule):
                 escaped = re.escape(str(name))
                 content = re.sub(rf"^(?:@_?\*\*{escaped}(?:\|\d+)?\*\*|@?{escaped}[:,]?(?=\s|$))", "", content).strip()
 
+            # Strip a leading @handle, and the @handle Telegram appends to commands
+            # picked from its menu in groups (/help@name).
+            bot_handle = self._get_bot_handle(backend)
+            if bot_handle:
+                handle = re.escape(bot_handle)
+                content = re.sub(rf"^@{handle}(?=\s|$)", "", content, flags=re.IGNORECASE).strip()
+                content = re.sub(rf"^([/!]\S+?)@{handle}(?=\s|$)", r"\1", content, flags=re.IGNORECASE)
+
             log.info(f"Extracting command from: {content!r}")
 
             # Check for command syntax (supports both / and ! prefixes)
@@ -1179,7 +1210,7 @@ class Bot(GatewayModule):
             log.info(f"Parsed command_name: {command_name!r}, registered commands: {list(self._commands.keys())}")
             if command_name not in self._commands:
                 log.warning(f"Unknown command: {command_name}")
-                return self._create_help_command(msg, backend, channel_id)
+                return self._unknown_command_reply(backend, channel_id)
 
             # Filter out the bot from mentions before parsing args
             bot_id = self._get_bot_id(backend)
@@ -1383,6 +1414,25 @@ class Bot(GatewayModule):
 
         return args, target_users, target_channel
 
+    def _argument_error_reply(self, cmd: BotCommand, runner: Any, error: ArgumentError) -> Message:
+        """Explain why the arguments were rejected, with the command's usage line."""
+        reply = FormattedMessage()
+        for index, problem in enumerate(error.errors):
+            if index:
+                reply.content.append(LineBreak())
+            reply.content.append(Text(content=problem))
+        usage = command_info(cmd.command, runner).usage
+        if usage:
+            reply.content += [LineBreak(), Text(content="Usage: "), Code(content=usage)]
+        return Message(content=reply.render_for(cmd.backend), channel=cmd.channel, backend=cmd.backend, metadata={"backend": cmd.backend})
+
+    def _unknown_command_reply(self, backend: str, channel_id: str) -> Message | None:
+        """Tell the sender a command is unknown, unless that reply is turned off."""
+        if not self.config.reply_to_unknown_commands:
+            return None
+        reply = FormattedMessage(content=[Text(content="Unrecognized command - call "), Code(content="/help"), Text(content=" to see commands")])
+        return self._create_response_message(content=reply.render_for(backend), channel_id=channel_id, backend=backend)
+
     def _create_help_command(self, msg: Message, backend: str, channel_id: str) -> BotCommand | None:
         """Create a help command when no specific command is given."""
         command_runner = self._commands.get("help")
@@ -1508,10 +1558,17 @@ class Bot(GatewayModule):
                 return None
             return [Message(content=cmd.execution_error, channel=cmd.channel, backend=cmd.backend, metadata={"backend": cmd.backend})]
 
+        args_model = getattr(command_runner, "args_model", None)
+        if args_model is not None:
+            try:
+                cmd.params = parse_arguments(args_model, cmd.args)
+            except ArgumentError as error:
+                return [self._argument_error_reply(cmd, command_runner, error)]
+
         try:
             if isinstance(command_runner, BaseCommand):
                 if isinstance(command_runner, HelpCommand):
-                    responses = command_runner.execute(cmd, MappingProxyType(self._commands), self._may_run, self.resolve_command)
+                    responses = command_runner.execute(cmd, MappingProxyType(self._commands), self._may_run)
                 elif isinstance(command_runner, ScheduleCommand):
                     responses = command_runner.execute(cmd, now=now)
                 else:
