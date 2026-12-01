@@ -5,7 +5,7 @@ import csp
 import pytest
 from chatom import Channel, Message, User
 
-from csp_bot import BaseCommandModel, Bot, BotCommand, BotConfig, Command, CommandModel, ReplyCommand
+from csp_bot import BaseCommandModel, Bot, BotCommand, BotConfig, Command, CommandModel, Permissions, ReplyCommand
 from csp_bot.commands import DelayCommandModel, EchoCommandModel, HelpCommandModel, ScheduleCommandModel
 from csp_bot.persistence import FsspecStateStore
 
@@ -255,6 +255,6 @@ def test_only_owner_or_backend_admin_can_remove_schedule():
     remove = _parse(bot, f"/schedule remove {schedule_id}", user="other")
     assert "permission denied" in bot._execute_command(remove, now=NOW)[0].content
     assert bot._schedule_store.get(schedule_id) is not None
-    bot.config.management.admin_users = {"slack": {"other"}}
+    bot.config.permissions = Permissions(admins=["slack:other"])
     assert "Removed schedule" in bot._execute_command(remove, now=NOW)[0].content
     assert bot._schedule_store.get(schedule_id) is None

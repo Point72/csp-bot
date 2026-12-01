@@ -47,7 +47,10 @@ class ScheduleCommand(ReplyCommand):
                     record
                     for record in schedule.records()
                     if record.command.backend == command.backend
-                    and (record.command.source.id == command.source.id or self._bot.is_management_admin(command.backend, command.source.id))
+                    and (
+                        record.command.source.id == command.source.id
+                        or self._bot._is_command_admin(command.command, command.backend, command.source.id)
+                    )
                 ]
                 rows = [{"ID": record.schedule_id, "Command": f"/{record.command.command}"} for record in records]
                 formatted = FormattedMessage(
@@ -60,7 +63,10 @@ class ScheduleCommand(ReplyCommand):
                 if (
                     record is None
                     or record.command.backend != command.backend
-                    or (record.command.source.id != command.source.id and not self._bot.is_management_admin(command.backend, command.source.id))
+                    or (
+                        record.command.source.id != command.source.id
+                        and not self._bot._is_command_admin(command.command, command.backend, command.source.id)
+                    )
                 ):
                     raise ValueError("Unknown schedule or permission denied")
                 self._bot._remove_scheduled_command(header[1])
@@ -83,13 +89,14 @@ class ScheduleCommand(ReplyCommand):
                 cron = header[2]
                 due = croniter(cron, now).get_next(datetime)
             inner_name = parts[1].split(maxsplit=1)[0]
-            if not inner_name.startswith(("/", "!")) or inner_name.lstrip("/!").lower() not in self._bot._commands:
+            name = self._bot.resolve_command(inner_name)
+            if not inner_name.startswith(("/", "!")) or name not in self._bot._commands:
                 raise ValueError("Unknown inner command")
-            runner = self._bot._commands[inner_name.lstrip("/!").lower()]
+            runner = self._bot._commands[name]
             if isinstance(runner, ScheduleCommand):
                 raise TypeError("Nested scheduling commands are not supported")
-            if getattr(runner, "admin", False) and not self._bot.is_management_admin(command.backend, command.source.id):
-                raise ValueError("Admin access required")
+            if not self._bot._may_run(command.backend, command.source.id, name, runner):
+                raise ValueError("Admin access required" if getattr(runner, "admin", False) else f"You are not allowed to use /{name}")
             origin = command.message.channel_id if command.message and command.message.channel_id else command.channel_id
             mentions = list(command.message.mentions) if command.message else list(command.targets)
             inner = self._bot._extract_commands(command.message, command.backend, origin, parts[1], mentions, prepare=False)

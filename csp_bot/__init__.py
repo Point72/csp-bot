@@ -40,6 +40,7 @@ from .commands import (
     mention_user,
 )
 from .gateway import CspBotGateway, Gateway, GatewayChannels, GatewayModule, GatewaySettings
+from .permissions import CommandPermissions, Permissions
 from .persistence import FsspecStateStore, InMemoryStateStore, ScheduledCommandRecord, ScheduleStore, StateStore, StoredRecord
 from .structs import Backend, BotCommand, BotMessage, CommandVariant
 from .utils import format_message, get_backend_format, is_valid_url, mention_users
@@ -61,6 +62,7 @@ __all__ = (
     "Command",
     "CommandContext",
     "CommandModel",
+    "CommandPermissions",
     "CommandVariant",
     "CspBotGateway",
     "DelayCommand",
@@ -78,6 +80,7 @@ __all__ = (
     "MatrixConfig",
     "Message",
     "NoResponseCommand",
+    "Permissions",
     "ReplyCommand",
     "ReplyToAllCommand",
     "ReplyToAuthorCommand",

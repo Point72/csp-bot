@@ -165,6 +165,9 @@ class BotCommand(GatewayStruct):
     times_run: int
     """Number of times this command has run."""
 
+    is_admin: bool = False
+    """Whether the source is a bot admin or an admin of this command, checked each time the command runs."""
+
     @property
     def channel(self) -> Channel:
         """Get the channel as a chatom Channel object."""

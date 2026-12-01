@@ -5,7 +5,7 @@ import pytest
 from chatom import Channel, ChannelType, Message, User
 from chatom.base.capabilities import BackendCapabilities, Capability
 
-from csp_bot import Bot, BotCommand, BotConfig
+from csp_bot import Bot, BotCommand, BotConfig, Permissions
 from csp_bot.bot_config import ManagementConfig
 from csp_bot.commands.echo import EchoCommandModel
 from csp_bot.commands.framework import Command, CommandModel
@@ -38,12 +38,12 @@ def bot(tmp_path):
     log_file = tmp_path / "bot.log"
     log_file.write_text("first\nsecond\nthird\n")
     config = BotConfig(
+        permissions=Permissions(admins=["slack:admin"]),
         management=ManagementConfig(
-            admin_users={"slack": {"admin"}},
             log_channels={"slack": {"control"}},
             message_channels={"slack": {"control"}},
             log_file=str(log_file),
-        )
+        ),
     )
     instance = Bot(config=config)
     instance.load_commands([WhoamiCommandModel(), LogsCommandModel(), MessagesCommandModel()])
@@ -62,7 +62,7 @@ def test_admin_identity_is_scoped_to_backend(bot, user, backend):
 
 
 def test_empty_configuration_denies_management(bot):
-    bot.config.management = ManagementConfig()
+    bot.config.permissions = Permissions()
     assert "Admin access required" in _content(bot, _command("logs"))
 
 
@@ -87,7 +87,7 @@ def test_unauthorized_preexecute_is_not_called(bot):
 
 def test_privilege_is_rechecked_at_execution(bot):
     command = _command("logs")
-    bot.config.management.admin_users.clear()
+    bot.config.permissions = Permissions()
     assert "Admin access required" in _content(bot, command)
 
 
@@ -183,7 +183,7 @@ def test_messages_reject_unknown_cursor(bot):
 
 @pytest.mark.parametrize("platform", ["slack", "discord", "symphony", "telegram"])
 def test_catalog_delete_does_not_require_history(bot, backend, platform):
-    bot.config.management.admin_users[platform] = {"admin"}
+    bot.config.permissions.admins.append(f"{platform}:admin")
     bot.config.management.message_channels[platform] = {"control"}
     bot._connected_backends[platform] = bot._connected_backends["slack"]
     channel = Channel(id="native-room", name="room")
@@ -199,7 +199,7 @@ def test_catalog_delete_does_not_require_history(bot, backend, platform):
 def test_catalog_edit_routes_to_native_room_and_updates_preview(bot, backend, platform):
     from chatom.format import FormattedMessage, Text
 
-    bot.config.management.admin_users[platform] = {"admin"}
+    bot.config.permissions.admins.append(f"{platform}:admin")
     bot.config.management.message_channels[platform] = {"control"}
     bot._connected_backends[platform] = bot._connected_backends["slack"]
     room = Channel(id="native-room")
@@ -290,7 +290,7 @@ def test_agent_deletion_uses_management_admins(bot, backend, user, available):
         backend.send_message = AsyncMock(return_value=Message(id="agent-sent", channel=Channel(id="control"), content="agent text"))
         asyncio.run(toolset.call("send_message", {"channel": {"id": "control"}, "content": "agent text"}))
         assert any(record.native_id == "agent-sent" for record in bot._sent_messages.page("slack")[0])
-        bot.config.management = ManagementConfig()
+        bot.config.permissions = Permissions()
         with patch.object(AgentCommand, "_backends", {"slack": backend}):
             assert "delete_message" not in runner.build_toolset(_command("test-agent", user=user)).tool_definitions()
     if not available:

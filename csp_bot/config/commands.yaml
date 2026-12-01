@@ -21,3 +21,9 @@ logs:
 
 messages:
   _target_: csp_bot.commands.MessagesCommandModel
+
+perms:
+  _target_: csp_bot.commands.PermsCommandModel
+
+link:
+  _target_: csp_bot.commands.LinkCommandModel

@@ -1,14 +1,18 @@
 """Identity, logs, and management of recent bot messages."""
 
 import asyncio
+import re
+import secrets
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from chatom import Channel, Message
+from chatom import Account, Channel, LinkedIdentity, Message
 from chatom.base.capabilities import Capability
-from chatom.format import CodeBlock, FormattedMessage, Text
+from chatom.format import CodeBlock, FormattedMessage, LineBreak, Text
+from pydantic import ValidationError
 
+from csp_bot.permissions import CommandPermissions, Entry, PermissionKind
 from csp_bot.structs import BotCommand
 
 from .base import BaseCommand, BaseCommandModel, ReplyCommand
@@ -17,9 +21,14 @@ if TYPE_CHECKING:
     from chatom.backend import BackendBase
 
     from csp_bot.bot import Bot
+    from csp_bot.persistence import StateStore
     from csp_bot.sent_messages import SentMessage
 
 log = getLogger(__name__)
+
+_KINDS: dict[str, PermissionKind] = {"admin": "admins", "allow": "allowed", "deny": "denied"}
+_LABELS = {"admins": "admins", "allowed": "allowed users", "denied": "denied users"}
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s:]+\.[^@\s:]+$")
 
 
 def _channel_type(value: object) -> str:
@@ -66,9 +75,20 @@ class WhoamiCommand(ManagementCommand):
         return "/whoami"
 
     def execute(self, command: BotCommand) -> Message:
-        role = "admin" if self._bot.config.management.is_admin(command.backend, command.source.id) else "user"
+        permissions = self._bot.permissions()
+        principals = self._bot.principals(command.backend, command.source.id, command.source)
+        commands = sorted(name for name in permissions.commands if permissions.is_admin(principals, name))
+        if permissions.is_admin(principals):
+            role = "admin"
+        elif commands:
+            role = "admin of " + ", ".join(f"/{name}" for name in commands)
+        else:
+            role = "user"
         origin = command.message.channel_id if command.message and command.message.channel_id else command.channel_id
         content = f"Backend: {command.backend}\nUser ID: {command.source.id}\nChannel ID: {origin}\nRole: {role}"
+        identities = [self._bot.identities().identity_named(name) for name in sorted(principals) if ":" not in name]
+        for identity in filter(None, identities):
+            content += f"\nIdentity: {identity.name} ({', '.join(sorted(str(ref) for ref in identity.refs))})"
         return Message(content=content, channel=command.channel, backend=command.backend)
 
 
@@ -207,6 +227,334 @@ class MessagesCommand(AdminCommand):
         return f"{'Deleted' if action == 'delete' else 'Edited'} message {record.id} in {record.channel_id}."
 
 
+class PermsCommand(ManagementCommand):
+    """List and change permissions and identities.
+
+    Bot admins manage the bot's permissions, every command's, and identities.
+    A command admin manages that command's permissions. Changes are kept in
+    the bot's state store; entries from the bot's configuration cannot be
+    removed here.
+    """
+
+    admin = True
+    aliases = ("permissions",)
+
+    def command(self) -> str:
+        return "perms"
+
+    def name(self) -> str:
+        return "Permissions"
+
+    def help(self) -> str:
+        return "List or change who may use the bot and its commands, and link accounts into identities. Admin only."
+
+    def usage(self) -> str:
+        return (
+            "/perms [command] | /perms <admin|allow|deny> <add|remove> <users> [command] | "
+            "/perms identities | /perms link <name> <users or emails> | /perms unlink <name> [users or emails]"
+        )
+
+    def execute(self, command: BotCommand) -> Message:
+        args = list(command.args)
+        if args and args[0] in _KINDS:
+            content = self._change(command, args)
+        elif args and args[0] in ("link", "unlink"):
+            content = self._link(command, args)
+        elif args == ["identities"]:
+            content = self._list_identities(command)
+        elif len(args) <= 1:
+            content = self._list(command, self._bot.resolve_command(args[0]) if args else "")
+        else:
+            content = f"Usage: {self.usage()}"
+        return Message(content=content, channel=command.channel, backend=command.backend)
+
+    def _principals(self, command: BotCommand) -> set[str]:
+        return self._bot.principals(command.backend, command.source.id, command.source)
+
+    def _account_entry(self, account: Account) -> str:
+        identity = self._bot.identities().identity_for(account.backend, account.id)
+        return identity.name if identity is not None else str(account)
+
+    def _entry(self, backend: str, token: str) -> str:
+        """Return the permission entry for a typed token: an identity name, ``backend:*``, or an account."""
+        if self._bot.identities().identity_named(token) is not None or token.endswith(":*"):
+            return token
+        account = _account(backend, token)
+        return self._account_entry(account) if account is not None else token
+
+    def _list(self, command: BotCommand, name: str) -> str:
+        permissions = self._bot.permissions()
+        principals = self._principals(command)
+        if name:
+            if name not in self._bot._commands:
+                return _text(command, f"Unknown command: /{name}")
+            if not permissions.is_admin(principals, name):
+                return _text(command, f"Only a bot admin or an admin of /{name} can view its permissions.")
+            scopes = [name]
+        else:
+            scopes = [""] if permissions.is_admin(principals) else []
+            scopes += sorted(name for name in permissions.commands if permissions.is_admin(principals, name))
+        lines = []
+        for scope in scopes:
+            merged, configured = permissions.scope(scope), self._bot.config.permissions.scope(scope)
+            lines.append(f"/{scope}" if scope else "Bot")
+            for kind, label in _LABELS.items():
+                fixed = {_show(entry) for entry in getattr(configured, kind)}
+                shown = sorted({_show(entry) for entry in getattr(merged, kind)})
+                text = ", ".join(f"{entry} (config)" if entry in fixed else entry for entry in shown)
+                lines.append(f"  {label}: {text or ('no restriction' if kind == 'allowed' else 'none')}")
+        return FormattedMessage(content=[CodeBlock(content="\n".join(lines))]).render_for(command.backend)
+
+    def _change(self, command: BotCommand, args: list[str]) -> str:
+        if len(args) < 2 or args[1] not in ("add", "remove"):
+            return f"Usage: {self.usage()}"
+        kind, adding, rest = _KINDS[args[0]], args[1] == "add", args[2:]
+        scope = self._bot.resolve_command(rest.pop()) if rest and self._bot.resolve_command(rest[-1]) in self._bot._commands else ""
+        backend = command.backend
+        entries = [self._account_entry(Account(backend=backend, id=user.id)) for user in command.targets if user.id]
+        entries += [self._entry(backend, token) for token in rest]
+        if not entries:
+            return f"Usage: {self.usage()}"
+        permissions = self._bot.permissions()
+        if not permissions.is_admin(self._principals(command), scope):
+            who = f"a bot admin or an admin of /{scope}" if scope else "a bot admin"
+            return _text(command, f"Only {who} can change these permissions.")
+        if self._bot._state_store is None:
+            return "Permission changes need a configured state store."
+
+        stored = self._bot._stored_permissions.model_copy(deep=True)
+        target = stored.commands.setdefault(scope, CommandPermissions()) if scope else stored
+        current: list = getattr(target, kind)
+        fixed = self._bot.config.permissions.scope(scope).keys(kind)
+        was_open = kind == "allowed" and not permissions.scope(scope).keys("allowed")
+        where = f"/{scope} {_LABELS[kind]}" if scope else f"bot {_LABELS[kind]}"
+        lines = []
+        for entry in entries:
+            if adding and (entry in current or entry in fixed):
+                lines.append(f"{entry} is already in {where}.")
+            elif adding:
+                current.append(entry)
+                lines.append(f"Added {entry} to {where}.")
+            elif entry in current:
+                current.remove(entry)
+                lines.append(f"Removed {entry} from {where}.")
+            elif entry in fixed:
+                lines.append(f"{entry} is in {where} through the bot's configuration; remove it there.")
+            else:
+                lines.append(f"{entry} is not in {where}.")
+        if was_open and adding and current:
+            lines.append(f"Only allowed users can now use {'/' + scope if scope else 'the bot'}.")
+        self._bot.save_permissions(stored)
+        log.info("Permissions %s %s %s=%s backend=%s by user=%s", args[0], args[1], scope or "bot", entries, backend, command.source.id)
+        return _text(command, "\n".join(lines))
+
+    def _list_identities(self, command: BotCommand) -> str:
+        if not self._bot.permissions().is_admin(self._principals(command)):
+            return "Only a bot admin can view identities."
+        lines = []
+        for identity in sorted(self._bot.identities().identities, key=lambda identity: identity.name):
+            configured = self._bot.config.identities.get(identity.name)
+            fixed = configured.refs if configured is not None else set()
+            accounts = ", ".join(f"{ref} (config)" if ref in fixed else str(ref) for ref in sorted(identity.refs, key=str))
+            email = f" <{identity.email}>" if identity.email else ""
+            lines.append(f"{identity.name}{email}: {accounts or 'no accounts'}")
+        return FormattedMessage(content=[CodeBlock(content="\n".join(lines) or "No identities.")]).render_for(command.backend)
+
+    def _link(self, command: BotCommand, args: list[str]) -> str:
+        unlinking = args[0] == "unlink"
+        if len(args) < 2 or ":" in args[1] or args[1].endswith("*"):
+            return f"Usage: {self.usage()}"
+        name, backend = args[1], command.backend
+        if not self._bot.permissions().is_admin(self._principals(command)):
+            return "Only a bot admin can link accounts."
+        if self._bot._state_store is None:
+            return "Linking accounts needs a configured state store."
+        accounts = [Account(backend=backend, id=user.id) for user in command.targets if user.id]
+        emails = []
+        for token in args[2:]:
+            account = None if _EMAIL.match(token) else _account(backend, token)
+            if account is not None:
+                accounts.append(account)
+            elif _EMAIL.match(token):
+                emails.append(token)
+            else:
+                return _text(command, f"Not an account or an email address: {token}")
+        if not unlinking and not (accounts or emails):
+            return f"Usage: {self.usage()}"
+
+        stored = {key: identity.model_copy(deep=True) for key, identity in self._bot._stored_identities.items()}
+        configured = self._bot.config.identities.get(name)
+        lines = []
+        if unlinking:
+            identity = stored.get(name)
+            if identity is None:
+                return _text(command, f"{name} has no accounts linked through chat." if configured else f"No identity is named {name}.")
+            if not (accounts or emails):
+                del stored[name]
+                lines.append(f"Removed everything linked to {name} through chat.")
+            for account in accounts:
+                if account in identity.refs:
+                    identity.refs.discard(account)
+                    lines.append(f"Unlinked {account} from {name}.")
+                elif configured is not None and account in configured.refs:
+                    lines.append(f"{account} is linked to {name} through the bot's configuration; remove it there.")
+                else:
+                    lines.append(f"{account} is not linked to {name}.")
+            for email in emails:
+                if identity.email == email:
+                    identity.email = ""
+                    lines.append(f"Removed {email} from {name}.")
+                else:
+                    lines.append(f"{email} is not {name}'s email address through chat.")
+            if name in stored and not identity.refs and not identity.email:
+                del stored[name]
+        else:
+            identities = self._bot.identities()
+            identity = stored.setdefault(name, LinkedIdentity(name=name))
+            for account in accounts:
+                owner = identities.identity_for(account.backend, account.id)
+                if owner is not None:
+                    lines.append(f"{account} is already linked to {owner.name}.")
+                else:
+                    identity.refs.add(account)
+                    lines.append(f"Linked {account} to {name}.")
+            for email in emails:
+                owner = identities.identity_for_email(email)
+                if owner is not None and owner.name != name:
+                    lines.append(f"{email} already belongs to {owner.name}.")
+                else:
+                    identity.email = email
+                    lines.append(f"Set {name}'s email address to {email}.")
+            if not identity.refs and not identity.email:
+                del stored[name]
+        self._bot.save_identities(stored)
+        log.info("Identity %s %s accounts=%s emails=%s by user=%s", args[0], name, accounts, emails, command.source.id)
+        return _text(command, "\n".join(lines))
+
+
+class LinkCommand(ManagementCommand):
+    """Link your own accounts on different backends with a one-time code.
+
+    ``/link`` in a direct message with the bot returns a code. Sending
+    ``/link <code>`` from another account links the two, so permissions given
+    to either apply to both. Whoever sends the code is linked, so it must be
+    kept private.
+    """
+
+    _NAMESPACE = "link-codes"
+    _CODE_SECONDS = 600
+
+    def command(self) -> str:
+        return "link"
+
+    def name(self) -> str:
+        return "Link accounts"
+
+    def help(self) -> str:
+        return "Link your accounts on different chat platforms, so permissions given to one apply to all."
+
+    def usage(self) -> str:
+        return "/link | /link <code> | /link remove"
+
+    def execute(self, command: BotCommand) -> Message:
+        store = self._bot._state_store
+        account = Account(backend=command.backend, id=command.source.id)
+        if store is None:
+            content = "Linking accounts needs a configured state store."
+        elif not command.source.id:
+            content = "Your user ID is unknown, so this account cannot be linked."
+        elif not command.args:
+            content = self._issue(command, store, account)
+        elif command.args == ("remove",):
+            content = self._remove(account)
+        elif len(command.args) == 1:
+            content = self._redeem(command, store, account)
+        else:
+            content = f"Usage: {self.usage()}"
+        return Message(content=_text(command, content), channel=command.channel, backend=command.backend)
+
+    def _issue(self, command: BotCommand, store: "StateStore", account: Account) -> str:
+        if not self._in_direct_message(command):
+            return "Send /link in a direct message with the bot, so the code stays private."
+        code = secrets.token_hex(4)
+        store.put(self._NAMESPACE, code, str(account), ttl_seconds=self._CODE_SECONDS)
+        return (
+            f"Send /link {code} to the bot from your other account within {self._CODE_SECONDS // 60} minutes. "
+            "Keep the code private: whoever sends it is linked to this account."
+        )
+
+    def _redeem(self, command: BotCommand, store: "StateStore", account: Account) -> str:
+        code = command.args[0].lower()
+        value = store.get(self._NAMESPACE, code)
+        if not value:
+            return "That code is unknown or has expired. Send /link again for a new one."
+        store.delete(self._NAMESPACE, code)
+        issuer = Account.model_validate(value)
+        if issuer == account:
+            return "Send the code from your other account."
+        identities = self._bot.identities()
+        first, second = identities.identity_for(issuer.backend, issuer.id), identities.identity_for(account.backend, account.id)
+        if first is not None and second is not None:
+            if first.name == second.name:
+                return f"These accounts are already linked as {first.name}."
+            return f"These accounts belong to different identities, {first.name} and {second.name}. Ask a bot admin to combine them."
+        stored = {key: identity.model_copy(deep=True) for key, identity in self._bot._stored_identities.items()}
+        existing = first or second
+        name = existing.name if existing is not None else self._new_name(command, stored)
+        stored.setdefault(name, LinkedIdentity(name=name)).refs.update({issuer, account})
+        stored[name].refs -= self._configured_refs(name)
+        self._bot.save_identities(stored)
+        log.info("Self-service link of %s and %s as %s", issuer, account, name)
+        return f"Linked {issuer} and {account} as {name}."
+
+    def _remove(self, account: Account) -> str:
+        identity = self._bot.identities().identity_for(account.backend, account.id)
+        if identity is None:
+            return "This account is not linked to any other."
+        stored = {key: value.model_copy(deep=True) for key, value in self._bot._stored_identities.items()}
+        if account not in stored.get(identity.name, LinkedIdentity()).refs:
+            return f"This account is linked to {identity.name} through the bot's configuration. Ask the bot's operator to change it."
+        stored[identity.name].refs.discard(account)
+        if not stored[identity.name].refs and not stored[identity.name].email:
+            del stored[identity.name]
+        self._bot.save_identities(stored)
+        return f"Unlinked {account} from {identity.name}."
+
+    def _configured_refs(self, name: str) -> set[Account]:
+        configured = self._bot.config.identities.get(name)
+        return set(configured.refs) if configured is not None else set()
+
+    def _new_name(self, command: BotCommand, stored: dict[str, LinkedIdentity]) -> str:
+        base = re.sub(r"[^a-z0-9_.-]", "", (command.source.handle or command.source.name or "").lower()) or "user"
+        name, number = base, 2
+        while self._bot.identities().identity_named(name) is not None or name in stored:
+            name, number = f"{base}{number}", number + 1
+        return name
+
+
+def _account(backend: str, token: str) -> Account | None:
+    """Read ``backend:user_id``, or a bare user ID on ``backend``."""
+    try:
+        return Account.model_validate(token if ":" in token else f"{backend}:{token}")
+    except ValidationError:
+        return None
+
+
+def _show(entry: Entry) -> str:
+    if isinstance(entry, LinkedIdentity):
+        return entry.name or " + ".join(sorted(str(ref) for ref in entry.refs))
+    return str(entry)
+
+
+def _text(command: BotCommand, content: str) -> str:
+    message = FormattedMessage()
+    for index, line in enumerate(content.split("\n")):
+        if index:
+            message.content.append(LineBreak())
+        message.content.append(Text(content=line))
+    return message.render_for(command.backend)
+
+
 class WhoamiCommandModel(BaseCommandModel):
     command: type[BaseCommand] = WhoamiCommand
 
@@ -217,3 +565,11 @@ class LogsCommandModel(BaseCommandModel):
 
 class MessagesCommandModel(BaseCommandModel):
     command: type[BaseCommand] = MessagesCommand
+
+
+class PermsCommandModel(BaseCommandModel):
+    command: type[BaseCommand] = PermsCommand
+
+
+class LinkCommandModel(BaseCommandModel):
+    command: type[BaseCommand] = LinkCommand

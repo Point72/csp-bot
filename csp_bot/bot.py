@@ -27,7 +27,7 @@ from typing import Any, ClassVar, cast
 from uuid import uuid4
 
 import csp
-from chatom import Channel, Message, User, mention_user_for_backend
+from chatom import Channel, IdentityMapper, LinkedIdentity, Message, User, mention_user_for_backend
 from chatom.base import parse_mentions
 from chatom.csp import BackendRunner
 from croniter import croniter
@@ -56,8 +56,9 @@ from .commands import (
     execute_command_func,
     get_registered_commands,
 )
-from .commands.management import ManagementCommand
+from .commands.management import ManagementCommand, PermsCommand
 from .gateway import GatewayChannels, GatewayModule
+from .permissions import Permissions
 from .persistence import InMemoryStateStore, ScheduledCommandRecord, ScheduleStore, StateStore
 from .sent_messages import SentMessageStore
 from .structs import (
@@ -89,12 +90,18 @@ class Bot(GatewayModule):
 
     _command_models: list[Any] = PrivateAttr(default_factory=list)
     _commands: dict[str, Any] = PrivateAttr(default_factory=dict)
+    _aliases: dict[str, str] = PrivateAttr(default_factory=dict)
     _configs: dict[Backend, Any] = PrivateAttr(default_factory=dict)
     _adapters: dict[Backend, Any] = PrivateAttr(default_factory=dict)
     _connected_backends: dict[Backend, tuple[Any, asyncio.AbstractEventLoop]] = PrivateAttr(default_factory=dict)
     _schedule_store: ScheduleStore = PrivateAttr(default_factory=lambda: ScheduleStore(InMemoryStateStore()))
     _sent_messages: SentMessageStore = PrivateAttr(default_factory=SentMessageStore)
     _authorized_users: dict[Backend, set[str]] = PrivateAttr(default_factory=dict)
+    _state_store: StateStore | None = PrivateAttr(default=None)
+    _stored_permissions: Permissions = PrivateAttr(default_factory=Permissions)
+    _stored_identities: dict[str, LinkedIdentity] = PrivateAttr(default_factory=dict)
+    _identities: IdentityMapper = PrivateAttr(default_factory=IdentityMapper)
+    _emails: dict[tuple[str, str], tuple[str, float]] = PrivateAttr(default_factory=dict)
     _bot_user_ids: dict[Backend, str] = PrivateAttr(default_factory=dict)
     _bot_names: dict[Backend, str] = PrivateAttr(default_factory=dict)
     _recent_commands: dict[tuple, deque[datetime]] = PrivateAttr(default_factory=dict)
@@ -104,6 +111,10 @@ class Bot(GatewayModule):
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     _KNOWN_BACKENDS: ClassVar[set[str]] = {"discord", "irc", "matrix", "slack", "symphony", "telegram", "zulip"}
+    _PERMISSIONS_NAMESPACE: ClassVar[str] = "permissions"
+    _PERMISSIONS_KEY: ClassVar[str] = "changes"
+    _IDENTITIES_KEY: ClassVar[str] = "identities"
+    _EMAIL_CACHE_SECONDS: ClassVar[float] = 3600.0
 
     @staticmethod
     def _datetime_for_now(value: datetime | None, now: datetime) -> datetime | None:
@@ -117,10 +128,22 @@ class Bot(GatewayModule):
             return value.replace(tzinfo=now.tzinfo)
         return value
 
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        self._rebuild_identities()
+        if self.config.state_store is not None:
+            self.set_state_store(self.config.state_store)
+
     def set_state_store(self, state_store: StateStore) -> None:
         """Inject the state store used for bot runtime persistence."""
+        self._state_store = state_store
         self.set_schedule_store(ScheduleStore(state_store))
         self._sent_messages = SentMessageStore(state_store)
+        stored = state_store.get(self._PERMISSIONS_NAMESPACE, self._PERMISSIONS_KEY)
+        self._stored_permissions = Permissions.model_validate(stored) if stored else Permissions()
+        stored = state_store.get(self._PERMISSIONS_NAMESPACE, self._IDENTITIES_KEY) or {}
+        self._stored_identities = {name: LinkedIdentity.model_validate({**value, "name": name}) for name, value in stored.items()}
+        self._rebuild_identities()
 
     def set_schedule_store(self, schedule_store: ScheduleStore) -> None:
         """Inject a schedule store for delayed and recurring commands."""
@@ -150,8 +173,84 @@ class Bot(GatewayModule):
         """Set shared dependency object for new command framework contexts."""
         self._deps = deps
 
-    def is_management_admin(self, backend: str, user_id: str) -> bool:
-        return self.config.management.is_admin(backend, user_id)
+    def permissions(self) -> Permissions:
+        """Return configured permissions merged with changes made through /perms."""
+        return self.config.permissions.union(self._stored_permissions)
+
+    def save_permissions(self, stored: Permissions) -> None:
+        """Replace the permission changes kept in the state store."""
+        if self._state_store is None:
+            raise RuntimeError("No state store is configured.")
+        self._state_store.put(self._PERMISSIONS_NAMESPACE, self._PERMISSIONS_KEY, stored.model_dump(mode="json"))
+        self._stored_permissions = stored
+
+    def identities(self) -> IdentityMapper:
+        """Return configured identities merged with those linked through chat."""
+        return self._identities
+
+    def save_identities(self, stored: dict[str, LinkedIdentity]) -> None:
+        """Replace the identities kept in the state store."""
+        if self._state_store is None:
+            raise RuntimeError("No state store is configured.")
+        value = {name: identity.model_dump(mode="json", exclude={"name"}) for name, identity in stored.items()}
+        self._state_store.put(self._PERMISSIONS_NAMESPACE, self._IDENTITIES_KEY, value)
+        self._stored_identities = stored
+        self._rebuild_identities()
+
+    def _rebuild_identities(self) -> None:
+        merged = {name: identity.model_copy(deep=True) for name, identity in self.config.identities.items()}
+        owners = {ref: name for name, identity in merged.items() for ref in identity.refs}
+        for name, stored in self._stored_identities.items():
+            target = merged.setdefault(name, LinkedIdentity(name=name))
+            target.email = target.email or stored.email
+            for ref in stored.refs:
+                if owners.setdefault(ref, name) == name:
+                    target.refs.add(ref)
+                else:
+                    log.warning("Ignoring stored link of %s to %s; it belongs to %s", ref, name, owners[ref])
+        mapper = IdentityMapper()
+        for identity in merged.values():
+            mapper.add_identity(identity)
+        self._identities = mapper
+        self._emails.clear()
+
+    def principals(self, backend: str, user_id: str, user: User | None = None) -> set[str]:
+        """Return the permission keys that match a user: their account, their backend, and their identity's name."""
+        if not user_id:
+            return set()
+        principals = {f"{backend}:{user_id}", f"{backend}:*"}
+        identity = self._identities.identity_for(backend, user_id)
+        if identity is None and backend in self.config.trusted_email_backends:
+            identity = self._identities.identity_for_email(self._email_for(backend, user_id, user))
+        if identity is not None and identity.name:
+            principals.add(identity.name)
+        return principals
+
+    def _email_for(self, backend: str, user_id: str, user: User | None) -> str:
+        """Return the user's email address from the message, a cached lookup, or the backend."""
+        if user is not None and user.email:
+            return user.email
+        cached = self._emails.get((backend, user_id))
+        if cached is not None and cached[1] > time.monotonic():
+            return cached[0]
+        email = ""
+        connection = self._ensure_backend_connected(backend)
+        if connection is not None:
+            connected, loop = connection
+            try:
+                fetched = asyncio.run_coroutine_threadsafe(connected.fetch_user(id=user_id), loop).result(timeout=10)
+                email = (fetched.email if fetched else "") or ""
+            except Exception:
+                log.warning("Could not look up the email of %s on %s", user_id, backend, exc_info=True)
+        self._emails[(backend, user_id)] = (email, time.monotonic() + self._EMAIL_CACHE_SECONDS)
+        return email
+
+    def _may_run(self, backend: str, user_id: str, command_name: str, command_runner: Any) -> bool:
+        permissions, principals = self.permissions(), self.principals(backend, user_id)
+        # Command admins manage their own command through /perms.
+        if isinstance(command_runner, PermsCommand):
+            return permissions.administers_any(principals)
+        return permissions.may_run(principals, command_name, getattr(command_runner, "admin", False))
 
     def connect(self, channels: GatewayChannels) -> None:
         """Connect to configured backends and set up message processing.
@@ -526,10 +625,13 @@ class Bot(GatewayModule):
             admin = getattr(model, "admin", None)
             if admin is not None:
                 command.admin = admin
+            aliases = getattr(model, "aliases", None)
+            if aliases is not None:
+                command.aliases = tuple(aliases)
             if isinstance(command, (ManagementCommand, ScheduleCommand)):
                 command._bot = self
             if AgentCommand is not None and isinstance(command, AgentCommand):
-                command._admin_authorizer = self.is_management_admin
+                command._admin_authorizer = partial(self._is_command_admin, command_str)
                 command._message_callback = self._record_sent_message
 
             if not self._is_command_backend_compatible(command_str, runner, active_backends):
@@ -551,6 +653,18 @@ class Bot(GatewayModule):
                 continue
             log.info(f"Registered decorated command: /{command_name}")
             self._commands[command_name] = entry
+
+        for command_name, runner in self._commands.items():
+            for alias in getattr(runner, "aliases", ()):
+                alias = alias.lstrip("/!").lower()
+                if alias in self._commands or alias in self._aliases:
+                    raise ValueError(f"Alias /{alias} for /{command_name} is already a command or alias")
+                self._aliases[alias] = command_name
+
+    def resolve_command(self, name: str) -> str:
+        """Return the command name that ``name`` refers to, following aliases."""
+        name = name.lstrip("/!").lower()
+        return self._aliases.get(name, name)
 
     def _load_entrypoint_commands(self) -> None:
         """Load command plugins from Python entry points.
@@ -654,6 +768,7 @@ class Bot(GatewayModule):
             backend=cmd.backend,
             bot=bot_info,
             deps=self._deps,
+            is_admin=cmd.is_admin,
         )
 
     @csp.node
@@ -991,18 +1106,17 @@ class Bot(GatewayModule):
         return self._bot_names.get(backend)
 
     def _is_authorized(self, msg: Message, backend: str) -> bool:
-        """Check if the message author is authorized."""
+        """Check if the message author may use the bot."""
         config = self._configs.get(backend)
-        if not config or not config.user_access_channels:
-            return True
+        author_id = (msg.author.id if msg.author else msg.author_id) or ""
+        access_channel_member = None
+        if config and config.user_access_channels:
+            with self._lock:
+                access_channel_member = author_id in self._authorized_users.get(backend, set())
+        return self.permissions().may_use_bot(self.principals(backend, author_id, msg.author), access_channel_member)
 
-        author_id = msg.author.id if msg.author else msg.author_id
-        if not author_id:
-            return False
-
-        with self._lock:
-            authorized = self._authorized_users.get(backend, set())
-            return author_id in authorized
+    def _is_command_admin(self, command_name: str, backend: str, user_id: str) -> bool:
+        return self.permissions().is_admin(self.principals(backend, user_id), command_name)
 
     def _extract_commands(
         self,
@@ -1055,13 +1169,13 @@ class Bot(GatewayModule):
 
             # Tokenize the command
             raw_tokens = content.split(maxsplit=1)
-            raw_args = getattr(self._commands.get(raw_tokens[0].lstrip("/!").lower()), "raw_args", False)
+            raw_args = getattr(self._commands.get(self.resolve_command(raw_tokens[0])), "raw_args", False)
             tokens = raw_tokens if raw_args else next(reader(StringIO(content), delimiter=" ", quotechar='"', skipinitialspace=True))
             if not tokens:
                 return None
 
             # Parse command and arguments (strip both / and ! prefixes)
-            command_name = tokens[0].lstrip("/!").lower()
+            command_name = self.resolve_command(tokens[0])
             log.info(f"Parsed command_name: {command_name!r}, registered commands: {list(self._commands.keys())}")
             if command_name not in self._commands:
                 log.warning(f"Unknown command: {command_name}")
@@ -1348,7 +1462,7 @@ class Bot(GatewayModule):
     def _prepare_command(self, cmd: BotCommand, *, now: datetime | None = None) -> BotCommand | None:
         runner = self._commands[cmd.command]
         origin = cmd.message.channel_id if cmd.message and cmd.message.channel_id else cmd.channel_id
-        if getattr(runner, "admin", False) and (not self.is_management_admin(cmd.backend, cmd.source.id) or cmd.channel_id != origin):
+        if not self._may_run(cmd.backend, cmd.source.id, cmd.command, runner) or (getattr(runner, "admin", False) and cmd.channel_id != origin):
             return cmd
         cmd.execution_error = self._burst_error(cmd, now)
         if cmd.execution_error is not None:
@@ -1367,11 +1481,13 @@ class Bot(GatewayModule):
         if not command_runner:
             return None
 
+        origin = cmd.message.channel_id if cmd.message and cmd.message.channel_id else cmd.channel_id
+        if not self._may_run(cmd.backend, cmd.source.id, cmd.command, command_runner):
+            log.warning("Command access denied command=%s backend=%s user=%s", cmd.command, cmd.backend, cmd.source.id)
+            content = "Admin access required." if getattr(command_runner, "admin", False) else f"You are not allowed to use /{cmd.command}."
+            return [Message(content=content, channel=Channel(id=origin), backend=cmd.backend, metadata={"backend": cmd.backend})]
+        cmd.is_admin = self._is_command_admin(cmd.command, cmd.backend, cmd.source.id)
         if getattr(command_runner, "admin", False):
-            origin = cmd.message.channel_id if cmd.message and cmd.message.channel_id else cmd.channel_id
-            if not self.is_management_admin(cmd.backend, cmd.source.id):
-                log.warning("Management access denied command=%s backend=%s user=%s", cmd.command, cmd.backend, cmd.source.id)
-                return [Message(content="Admin access required.", channel=Channel(id=origin), backend=cmd.backend, metadata={"backend": cmd.backend})]
             if cmd.channel_id != origin:
                 log.warning("Management redirect denied command=%s backend=%s user=%s", cmd.command, cmd.backend, cmd.source.id)
                 return [
@@ -1395,7 +1511,7 @@ class Bot(GatewayModule):
         try:
             if isinstance(command_runner, BaseCommand):
                 if isinstance(command_runner, HelpCommand):
-                    responses = command_runner.execute(cmd, MappingProxyType(self._commands), self.is_management_admin)
+                    responses = command_runner.execute(cmd, MappingProxyType(self._commands), self._may_run, self.resolve_command)
                 elif isinstance(command_runner, ScheduleCommand):
                     responses = command_runner.execute(cmd, now=now)
                 else:
