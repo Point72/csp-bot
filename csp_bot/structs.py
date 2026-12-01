@@ -168,6 +168,9 @@ class BotCommand(GatewayStruct):
     is_admin: bool = False
     """Whether the source is a bot admin or an admin of this command, checked each time the command runs."""
 
+    params: object = None
+    """The arguments parsed into the command's args_model, or None for a command without one."""
+
     @property
     def channel(self) -> Channel:
         """Get the channel as a chatom Channel object."""

@@ -39,7 +39,10 @@ class StatusCommand(ReplyCommand):
         return "Status"
 
     def help(self) -> str:
-        return "Display system status. Syntax: /status [/channel <channel>]"
+        return "Display system status."
+
+    def usage(self) -> str:
+        return "/status [/channel <channel>]"
 
     def preexecute(self, command: BotCommand, bot_instance: "Bot") -> BotCommand:
         self._adapters = list(bot_instance._adapters.keys())

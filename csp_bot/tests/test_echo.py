@@ -22,9 +22,8 @@ class TestEchoCommand:
     def test_help_text(self):
         """Test the help text."""
         cmd = EchoCommand()
-        help_text = cmd.help()
-        assert "echo" in help_text.lower()
-        assert "<message>" in help_text
+        assert "echo" in cmd.help().lower()
+        assert "<message>" in cmd.usage()
 
     def test_execute_with_args(self):
         """Test executing echo with arguments."""

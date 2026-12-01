@@ -19,9 +19,11 @@ from typing import (
 )
 
 from ccflow import BaseModel
-from pydantic import Field
+from chatom.format import FormattedMessage
+from pydantic import BaseModel as PydanticBaseModel, Field
 
 from csp_bot.commands.context import CommandContext
+from csp_bot.commands.describe import command_help_message, command_info
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +33,7 @@ _COMMAND_REGISTRY: dict[str, CommandEntry] = {}
 class CommandEntry:
     """Internal registry entry for a command."""
 
-    __slots__ = ("aliases", "backends", "handler", "help", "is_class", "name", "usage")
+    __slots__ = ("aliases", "args_model", "backends", "category", "examples", "handler", "help", "is_class", "name", "summary", "usage")
 
     def __init__(
         self,
@@ -42,8 +44,16 @@ class CommandEntry:
         is_class: bool = False,
         usage: str = "",
         aliases: tuple[str, ...] = (),
+        summary: str = "",
+        category: str = "",
+        examples: tuple[str, ...] = (),
+        args_model: type[PydanticBaseModel] | None = None,
     ):
         self.aliases = aliases
+        self.summary = summary
+        self.category = category
+        self.examples = examples
+        self.args_model = args_model
         self.name = name
         self.help = help
         self.handler = handler
@@ -59,6 +69,10 @@ def command(
     *,
     usage: str = "",
     aliases: tuple[str, ...] = (),
+    summary: str = "",
+    category: str = "",
+    examples: tuple[str, ...] = (),
+    args_model: type[PydanticBaseModel] | None = None,
 ) -> Callable:
     """Decorator to register a function as a bot command.
 
@@ -76,6 +90,10 @@ def command(
         backends: List of backends this command supports. Empty = all.
         usage: Optional command syntax, without a label.
         aliases: Other names that run the command, without the leading slash.
+        summary: One line for the /help listing.
+        category: Heading the command is listed under in /help.
+        examples: Example invocations shown by /help <command>.
+        args_model: Model the arguments are parsed into, read as ``ctx.params``.
 
     Returns:
         The original function, registered in the global command registry.
@@ -96,6 +114,10 @@ def command(
             is_class=False,
             usage=usage,
             aliases=tuple(aliases),
+            summary=summary,
+            category=category,
+            examples=tuple(examples),
+            args_model=args_model,
         )
         _COMMAND_REGISTRY[name] = entry
         # Stash metadata on the function for introspection
@@ -157,6 +179,22 @@ class Command(BaseModel):
     aliases: tuple[str, ...] = ()
     """Other names that run the command, without the leading slash."""
 
+    summary: str = ""
+    """One line for the /help listing. Empty uses the first sentence of help."""
+
+    category: str = ""
+    """Heading the command is listed under in /help. Empty lists it under General."""
+
+    examples: tuple[str, ...] = ()
+    """Example invocations shown by /help <command>."""
+
+    args_model: type[PydanticBaseModel] | None = None
+    """If set, arguments are parsed into this model before execute(), which reads it as ``ctx.params``."""
+
+    def help_message(self) -> FormattedMessage:
+        """Return the detailed help that ``/help <command>`` shows. Override it for a custom page."""
+        return command_help_message(command_info(self.name, self))
+
     def execute(self, ctx: CommandContext) -> Any:
         """Execute the command. Override in subclasses.
 
@@ -183,6 +221,8 @@ class CommandModel(BaseModel):
     """Override the command's ``admin`` flag. None keeps the command's own default."""
     aliases: tuple[str, ...] | None = None
     """Override the command's aliases. None keeps the command's own."""
+    category: str | None = None
+    """Override the command's /help category. None keeps the command's own."""
 
     def create_command(self) -> Command:
         """Create the configured command."""

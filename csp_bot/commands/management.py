@@ -59,9 +59,12 @@ class AdminCommand(ManagementCommand):
     """Management command that only a configured management administrator may run."""
 
     admin = True
+    category = "Admin"
 
 
 class WhoamiCommand(ManagementCommand):
+    category = "Account"
+
     def command(self) -> str:
         return "whoami"
 
@@ -238,6 +241,9 @@ class PermsCommand(ManagementCommand):
 
     admin = True
     aliases = ("permissions",)
+    category = "Admin"
+    summary = "List or change permissions and identities."
+    examples = ("/perms", "/perms admin add @alice", "/perms deny add @bob schedule", "/perms link alice slack:U0123")
 
     def command(self) -> str:
         return "perms"
@@ -440,6 +446,9 @@ class LinkCommand(ManagementCommand):
     to either apply to both. Whoever sends the code is linked, so it must be
     kept private.
     """
+
+    category = "Account"
+    examples = ("/link", "/link 3f9c1a2b", "/link remove")
 
     _NAMESPACE = "link-codes"
     _CODE_SECONDS = 600

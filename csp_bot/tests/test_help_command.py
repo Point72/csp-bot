@@ -36,43 +36,49 @@ def _commands():
     }
 
 
-def test_help_discord_uses_list_not_markdown_table() -> None:
-    result = HelpCommand().execute(_command("discord"), _commands())
-
-    assert result.content.startswith("**Bot Commands Help**")
-    assert "- `/ask` **Ask**: Ask <anything> & get an answer" in result.content
-    assert "| Command" not in result.content
+def _help(backend: str, commands, *args: str, may_run=None) -> str:
+    return HelpCommand().execute(_command(backend).model_copy(update={"args": args}), commands, may_run).content
 
 
-def test_help_slack_uses_list_not_code_block_table() -> None:
-    result = HelpCommand().execute(_command("slack"), _commands())
+@pytest.mark.parametrize(
+    ("backend", "heading", "line"),
+    [
+        ("discord", "**Bot Commands**", "- `/ask`: Ask <anything> & get an answer"),
+        ("slack", "*Bot Commands*", "- `/ask`: Ask <anything> & get an answer"),
+        ("telegram", "<b>Bot Commands</b>", "- <code>/ask</code>: Ask &lt;anything&gt; &amp; get an answer"),
+        ("symphony", "<b>Bot Commands</b>", "<li><code>/ask</code>: Ask &lt;anything&gt; &amp; get an answer</li>"),
+    ],
+)
+def test_listing_is_one_line_per_command(backend, heading, line):
+    content = _help(backend, _commands())
+    assert content.startswith(heading)
+    assert line in content
+    assert "<table>" not in content and "| Command" not in content
 
-    assert result.content.startswith("*Bot Commands Help*")
-    assert "- `/ask` *Ask*: Ask <anything> & get an answer" in result.content
-    assert "```" not in result.content
+
+def test_listing_groups_by_category_with_general_first():
+    commands = {
+        "zap": SimpleNamespace(name="Zap", help="Zap. More.", category="Fun", backends=[]),
+        "add": SimpleNamespace(name="Add", help="Add numbers.", category="Utility", backends=[]),
+        "ask": SimpleNamespace(name="Ask", help="Ask anything.", backends=[]),
+    }
+    content = _help("discord", commands)
+    assert content.index("**General**") < content.index("**Fun**") < content.index("**Utility**")
+    assert "- `/zap`: Zap." in content and "More." not in content
+    assert content.endswith("Send `/help <command>` for details.")
 
 
-def test_help_telegram_uses_supported_html_list() -> None:
-    result = HelpCommand().execute(_command("telegram"), _commands())
-
-    assert result.content.startswith("<b>Bot Commands Help</b>")
-    assert "- <code>/ask</code> <b>Ask</b>: Ask &lt;anything&gt; &amp; get an answer" in result.content
-    assert "<table>" not in result.content
-
-
-def test_help_symphony_keeps_table_rendering() -> None:
-    result = HelpCommand().execute(_command("symphony"), _commands())
-
-    assert "<h3>Bot Commands Help</h3>" in result.content
-    assert "<table>" in result.content
+def test_summary_overrides_the_first_sentence():
+    commands = {"ask": SimpleNamespace(name="Ask", help="Ask anything. Long details.", summary="Ask the bot", backends=[])}
+    assert "- `/ask`: Ask the bot" in _help("discord", commands)
 
 
 @pytest.mark.parametrize("backend", ["discord", "slack", "telegram", "symphony"])
 @pytest.mark.parametrize("runner_kind", ["base", "adapter", "metadata", "decorated", "stateful"])
-def test_help_renders_optional_usage_after_description(backend, runner_kind):
+def test_every_kind_of_command_is_listed_and_detailed(backend, runner_kind):
     class UsageCommand(EchoCommand):
         def help(self) -> str:
-            return "Echo a message."
+            return "Echo a message. Repeats it back."
 
         def usage(self) -> str:
             return "/echo message"
@@ -82,14 +88,14 @@ def test_help_renders_optional_usage_after_description(backend, runner_kind):
     elif runner_kind == "adapter":
         runner = LegacyCommandAdapter(UsageCommand())
     elif runner_kind == "metadata":
-        runner = SimpleNamespace(name="Echo", help="Echo a message.", usage="/echo message", backends=[])
+        runner = SimpleNamespace(name="Echo", help="Echo a message. Repeats it back.", usage="/echo message", backends=[])
     elif runner_kind == "stateful":
-        runner = Command(name="Echo", help="Echo a message.", usage="/echo message")
+        runner = Command(name="Echo", help="Echo a message. Repeats it back.", usage="/echo message")
     else:
         clear_registry()
         try:
 
-            @command(name="echo", help="Echo a message.", usage="/echo message")
+            @command(name="echo", help="Echo a message. Repeats it back.", usage="/echo message")
             def echo(context):
                 return context.args_text
 
@@ -97,22 +103,40 @@ def test_help_renders_optional_usage_after_description(backend, runner_kind):
         finally:
             clear_registry()
 
-    result = HelpCommand().execute(_command(backend), {"echo": runner})
-    assert "Echo a message. Syntax: /echo message" in result.content
-    assert result.content.count("Syntax:") == 1
+    listing = _help(backend, {"echo": runner})
+    assert "Echo a message." in listing and "Repeats it back." not in listing
+    detail = _help(backend, {"echo": runner}, "echo")
+    assert "Echo a message. Repeats it back." in detail
+    assert "/echo message" in detail and "Usage:" in detail
 
 
-def test_help_only_base_command_keeps_existing_output():
-    runner = EchoCommand()
-    assert runner.usage() == ""
-    result = HelpCommand().execute(_command("discord"), {"echo": runner})
-    assert result.content.endswith(f"- `/echo` **{runner.name()}**: {runner.help()}")
+def test_detail_shows_aliases_examples_and_admin():
+    runner = SimpleNamespace(name="Purge", help="Delete messages.", aliases=("wipe",), examples=("/purge 10",), admin=True, backends=[])
+    detail = _help("discord", {"purge": runner}, "/wipe", may_run=lambda *_: True)
+    assert detail.startswith("**/purge** (Purge)")
+    assert "Also: `/wipe`" in detail
+    assert "- `/purge 10`" in detail
+    assert detail.endswith("Admins only.")
 
 
-def test_help_renders_usage_without_description():
+def test_detail_uses_the_commands_own_help_message():
+    from chatom.format import FormattedMessage, Text
+
+    class Custom(EchoCommand):
+        def help_message(self):
+            return FormattedMessage(content=[Text(content="Custom page")])
+
+    assert _help("discord", {"echo": Custom()}, "echo") == "Custom page"
+
+
+def test_detail_for_an_unknown_name():
+    assert _help("discord", _commands(), "nope") == "Unknown command /nope. Send `/help` to see commands."
+
+
+def test_command_without_a_description_is_listed_by_name():
     runner = Command(name="Echo", usage="/echo message")
-    result = HelpCommand().execute(_command("discord"), {"echo": runner})
-    assert result.content.endswith("- `/echo` **Echo**: Syntax: /echo message")
+    assert _help("discord", {"echo": runner}).count("- `/echo`\n") == 1
+    assert "Usage: `/echo message`" in _help("discord", {"echo": runner}, "echo")
 
 
 @pytest.mark.parametrize(("user_id", "listed"), [("user1", False), ("admin1", True)])

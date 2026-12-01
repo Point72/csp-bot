@@ -5,76 +5,41 @@ from logging import getLogger
 from typing import Any
 
 from chatom import Message
-from chatom.format import Bold, Code, FormattedMessage, Heading, LineBreak, ListItem, Span, Table, Text, UnorderedList
+from chatom.format import Bold, Code, FormattedMessage, LineBreak, ListItem, Span, Text, UnorderedList
 
 from csp_bot.structs import BotCommand
 
 from .base import BaseCommand, BaseCommandModel, ReplyCommand
+from .describe import CommandInfo, command_help_message, command_info
 
 log = getLogger(__name__)
 
 
-def _command_backends(runner: Any) -> list:
-    """Get backends list from either legacy or new command types."""
-    if isinstance(runner, BaseCommand):
-        return runner.backends()
-    return getattr(runner, "backends", []) or []
+def _detail(name: str, runner: Any) -> FormattedMessage:
+    """Return a command's detailed help: its own help_message(), or one built from its metadata."""
+    help_message = getattr(runner, "help_message", None)
+    return help_message() if callable(help_message) else command_help_message(command_info(name, runner))
 
 
-def _command_name(runner: Any) -> str:
-    if isinstance(runner, BaseCommand):
-        return runner.name()
-    return getattr(runner, "name", "") or ""
-
-
-def _command_help(runner: Any) -> str:
-    if isinstance(runner, BaseCommand):
-        description = runner.help()
-        usage = runner.usage()
-    else:
-        description = getattr(runner, "help", "") or ""
-        usage = getattr(runner, "usage", "") or ""
-    if not usage:
-        return description
-    return f"{description} Syntax: {usage}" if description else f"Syntax: {usage}"
-
-
-def _render_table_help(rows: list, backend: str) -> str:
-    msg = FormattedMessage(metadata={"backend": backend})
-    msg.content.append(Heading(child=Text(content="Bot Commands Help"), level=3))
-    msg.content.append(Table.from_dict_list(rows, columns=["Command", "Name", "Info"]))
-    return msg.render_for(backend)
-
-
-def _render_list_help(rows: list, backend: str) -> str:
-    msg = FormattedMessage(metadata={"backend": backend})
-    msg.content.append(Bold(child=Text(content="Bot Commands Help")))
-    msg.content.append(LineBreak())
-    msg.content.append(
-        UnorderedList(
-            items=[
-                ListItem(
-                    child=Span(
-                        children=[
-                            Code(content=row["Command"]),
-                            Text(content=" "),
-                            Bold(child=Text(content=row["Name"])),
-                            Text(content=": "),
-                            Text(content=row["Info"]),
-                        ]
-                    )
-                )
-                for row in rows
-            ]
-        )
-    )
-    return msg.render_for(backend)
-
-
-def _render_help(rows: list, backend: str) -> str:
-    if backend.lower() == "symphony":
-        return _render_table_help(rows, backend)
-    return _render_list_help(rows, backend)
+def _listing(commands: dict[str, Any]) -> FormattedMessage:
+    """Return one line per command, grouped by category, General first."""
+    groups: dict[str, list[CommandInfo]] = {}
+    for name in sorted(commands):
+        info = command_info(name, commands[name])
+        groups.setdefault(info.category or "General", []).append(info)
+    content: list[Any] = [Bold(child=Text(content="Bot Commands"))]
+    for category in sorted(groups, key=lambda category: (category != "General", category.lower())):
+        items = []
+        for info in groups[category]:
+            children: list[Any] = [Code(content=f"/{info.name}")]
+            for alias in info.aliases:
+                children += [Text(content=", "), Code(content=f"/{alias}")]
+            if info.summary:
+                children.append(Text(content=f": {info.summary}"))
+            items.append(ListItem(child=Span(children=children)))
+        content += [LineBreak(), Bold(child=Text(content=category)), UnorderedList(items=items)]
+    content.append(Span(children=[Text(content="Send "), Code(content="/help <command>"), Text(content=" for details.")]))
+    return FormattedMessage(content=content)
 
 
 class HelpCommand(ReplyCommand):
@@ -87,48 +52,50 @@ class HelpCommand(ReplyCommand):
         return "Help"
 
     def help(self) -> str:
-        return "Get help with bot commands. Syntax: /help [command]"
+        return "List the commands you can use, or show the details of one."
+
+    def usage(self) -> str:
+        return "/help [command]"
 
     def execute(
         self,
         command: BotCommand,
         commands: Mapping[str, Any] | None = None,
         may_run: Callable[[str, str, str, Any], bool] | None = None,
-        resolve: Callable[[str], str] | None = None,
     ) -> Message | None:
         log.info(f"Help command: {command.command}")
-
-        # Collect help for each command
-        rows = []
-        for cmd_key, cmd_inst in commands.items():
-            if cmd_key.startswith("_"):
+        visible = {}
+        for name, runner in (commands or {}).items():
+            if name.startswith("_"):
                 continue
-
-            backends = _command_backends(cmd_inst)
+            backends = command_info(name, runner).backends
             if backends and command.backend not in backends:
                 continue
-
-            if command.args and cmd_key not in {resolve(arg) if resolve else arg for arg in command.args}:
-                continue
-
             # Commands are listed only for users allowed to run them.
-            if may_run is not None and not may_run(command.backend, command.source.id, cmd_key, cmd_inst):
+            if may_run is not None and not may_run(command.backend, command.source.id, name, runner):
                 continue
-            if may_run is None and getattr(cmd_inst, "admin", False):
+            if may_run is None and getattr(runner, "admin", False):
                 continue
+            visible[name] = runner
 
-            rows.append(
-                {
-                    "Command": ", ".join(f"/{name}" for name in (cmd_key, *getattr(cmd_inst, "aliases", ()))),
-                    "Name": _command_name(cmd_inst),
-                    "Info": _command_help(cmd_inst),
-                }
-            )
-
-        rows.sort(key=lambda r: r["Command"])
+        if not command.args:
+            message = _listing(visible)
+        else:
+            message = FormattedMessage()
+            aliases = {alias: name for name, runner in (commands or {}).items() for alias in getattr(runner, "aliases", ())}
+            requested = (arg.lstrip("/!").lower() for arg in command.args)
+            for index, name in enumerate(dict.fromkeys(aliases.get(arg, arg) for arg in requested)):
+                if index:
+                    message.content.append(LineBreak())
+                if name in visible:
+                    message.content += _detail(name, visible[name]).content
+                else:
+                    message.content.append(
+                        Span(children=[Text(content=f"Unknown command /{name}. Send "), Code(content="/help"), Text(content=" to see commands.")])
+                    )
 
         return Message(
-            content=_render_help(rows, command.backend),
+            content=message.render_for(command.backend),
             channel=command.channel,
             metadata={"backend": command.backend},
         )

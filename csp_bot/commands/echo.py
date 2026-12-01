@@ -25,7 +25,10 @@ class EchoCommand(ReplyToOtherCommand):
         return "Echo"
 
     def help(self) -> str:
-        return "Echo a message. Syntax: /echo <message> [/channel <channel>]"
+        return "Echo a message."
+
+    def usage(self) -> str:
+        return "/echo <message> [/channel <channel>]"
 
     def execute(self, command: BotCommand) -> Message | None:
         log.info(f"Echo command: {command.command}")

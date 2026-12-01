@@ -883,6 +883,46 @@ class TestExtractCommands:
         assert result is not None
         assert result.command == "test"
 
+    @pytest.mark.parametrize(
+        "text,to_bot",
+        [
+            ("@ChatomTestBot /test", True),
+            ("@chatomtestbot /test", True),
+            ("/test@ChatomTestBot", True),
+            ("/test@ChatomTestBot now", True),
+            ("@OtherBot /test", False),
+            ("@ChatomTestBotX /test", False),
+        ],
+    )
+    def test_group_mention_by_handle_reaches_the_bot(self, bot_with_symphony, text, to_bot):
+        """A Telegram bot's username can differ from its name; group members mention it as @username."""
+        bot_with_symphony._configs["telegram"] = MagicMock(bot_name="")
+        bot_with_symphony._bot_user_ids["telegram"] = "9237209236"
+        bot_with_symphony._bot_names["telegram"] = "chatom-bot"
+        bot_with_symphony._bot_handles["telegram"] = "ChatomTestBot"
+
+        class TestCmd(ReplyToOtherCommand):
+            def command(self):
+                return "test"
+
+            def name(self):
+                return "Test"
+
+            def help(self):
+                return "Test"
+
+            def execute(self, command):
+                return None
+
+        bot_with_symphony._commands["test"] = TestCmd()
+        msg = Message(id="msg1", content=text, author=User(id="user1"), channel=Channel(id="-100123", channel_type=ChannelType.PUBLIC))
+
+        accepted, channel_id, content, mentions = bot_with_symphony._is_message_to_bot(msg, "telegram")
+        assert accepted is to_bot
+        if to_bot:
+            result = bot_with_symphony._extract_commands(msg, "telegram", channel_id, content, mentions)
+            assert result is not None and result.command == "test"
+
     def test_extract_command_without_prefix_shows_help(self, bot_with_symphony):
         """Test that messages without / or ! prefix show help."""
         bot_with_symphony._configs["slack"] = MagicMock()
@@ -908,6 +948,37 @@ class TestExtractCommands:
 
         assert result is not None
         assert result.command == "help"
+
+    @pytest.mark.parametrize(
+        "backend,expected",
+        [
+            ("slack", "Unrecognized command - call `/help` to see commands"),
+            ("symphony", "Unrecognized command - call <code>/help</code> to see commands"),
+        ],
+    )
+    def test_unknown_command_gets_a_short_reply(self, bot_with_symphony, backend, expected):
+        """An unknown command is answered with a pointer to /help, not the whole help listing."""
+        bot_with_symphony._configs[backend] = MagicMock(bot_name="")
+        bot_with_symphony._bot_user_ids[backend] = "UBOT"
+        bot_with_symphony._bot_names[backend] = "TestBot"
+        bot_with_symphony._commands["help"] = HelpCommand()
+        msg = Message(id="msg1", content="/nosuchcommand", author=User(id="user1"), channel=Channel(id="ch1"))
+
+        result = bot_with_symphony._extract_commands(msg, backend, "ch1", "/nosuchcommand", [])
+
+        assert isinstance(result, Message)
+        assert result.content == expected
+        assert result.channel_id == "ch1"
+
+    def test_unknown_command_reply_can_be_turned_off(self, bot_with_symphony):
+        bot_with_symphony.config.reply_to_unknown_commands = False
+        bot_with_symphony._configs["slack"] = MagicMock(bot_name="")
+        bot_with_symphony._bot_user_ids["slack"] = "UBOT"
+        bot_with_symphony._bot_names["slack"] = "TestBot"
+        bot_with_symphony._commands["help"] = HelpCommand()
+        msg = Message(id="msg1", content="/nosuchcommand", author=User(id="user1"), channel=Channel(id="ch1"))
+
+        assert bot_with_symphony._extract_commands(msg, "slack", "ch1", "/nosuchcommand", []) is None
 
 
 # Filter Messages for Backend Tests
