@@ -64,6 +64,12 @@ def test_mention_parts_render_as_each_backends_mention(backend, user_id, expecte
     assert Ask()._render_reply(_thanks(user_id), _command(backend, User(id=user_id, name="Alice"))) == expected
 
 
+def test_the_asker_is_mentioned_by_name():
+    command = _command("telegram")
+    command.source = User(id="7", name="Tim")
+    assert Ask()._render_reply(_thanks("7"), command) == '<b>Thanks</b> <a href="tg://user?id=7">Tim</a>, see you!'
+
+
 def test_a_user_found_by_the_agent_is_mentioned_by_id():
     assert Ask()._render_reply(_thanks("U9"), _command("slack")) == "*Thanks* <@U9>, see you!"
 
@@ -72,11 +78,12 @@ def test_a_plain_string_reply_is_converted_like_one_text_part():
     assert Ask()._render_reply("**done**", _command("slack")) == "*done*"
 
 
-def test_the_prompt_lists_tagged_users_by_id():
+def test_the_prompt_names_the_asker_and_tagged_users_by_id():
     prefix = Ask()._prompt_prefix(_command("slack", User(id="U2", name="Alice")))
+    assert "You are answering u (user ID u)." in prefix
     assert "Users tagged in this message: Alice (user ID U2)." in prefix
-    assert "mention part" in prefix
-    assert "tagged" not in Ask()._prompt_prefix(_command("slack"))
+    assert "mention part" in prefix and "<@USER_ID>" in prefix
+    assert "tagged in" not in Ask()._prompt_prefix(_command("slack"))
 
 
 def test_runs_request_the_reply_schema():
@@ -131,3 +138,8 @@ def test_a_claude_code_model_runs_through_the_claude_agent_sdk(monkeypatch):
     assert isinstance(runner, ClaudeAgentRunner)
     assert (runner._model, runner._instructions) == ("claude-sonnet-4-6", "Be brief.")
     assert [server.prefix for server in runner._mcp_servers] == ["docs"]
+
+
+def test_the_default_policy_allows_other_channels_the_asker_is_in():
+    policy = Ask().build_access_policy(_command("slack"))
+    assert (policy.restrict_to_invoking_channel, policy.require_membership, policy.block_dm_reads) == (False, True, True)

@@ -463,8 +463,7 @@ class AgentCommand(ReplyCommand):
         """Return a BackendToolset for the command's backend, or None.
 
         The toolset is configured with an AccessPolicy that enforces:
-        - The agent can only access the channel where the command was invoked
-        - The requesting user must be a member of any target channel
+        - The agent can only access channels the requesting user is in
         - DM reads are blocked by default
         - Message count is capped per request
 
@@ -491,8 +490,8 @@ class AgentCommand(ReplyCommand):
         """Build the access policy for this command invocation.
 
         Override in subclasses to customize access rules. The default
-        policy restricts access to the channel where the user typed the
-        command (not the /room redirect target).
+        policy allows the channel where the user typed the command (not the
+        /room redirect target) and other channels the user is a member of.
         """
         # Use the original channel where the user issued the command,
         # not the /room-redirected destination.
@@ -500,7 +499,7 @@ class AgentCommand(ReplyCommand):
         return AccessPolicy(
             requesting_user=command.source,
             invoking_channel_id=origin_channel_id,
-            restrict_to_invoking_channel=True,
+            restrict_to_invoking_channel=False,
             require_membership=True,
             block_dm_reads=True,
         )
@@ -575,7 +574,7 @@ class AgentCommand(ReplyCommand):
         output, is treated as one text part.
         """
         parts = reply.parts if isinstance(reply, AgentReply) else [ReplyText(markdown=reply)]
-        known = {user.id: user for user in command.targets or ()}
+        known = {user.id: user for user in (command.source, *(command.targets or ()))}
         markdown: list[str] = []
         mentions: dict[str, str] = {}
         for part in parts:
@@ -594,15 +593,21 @@ class AgentCommand(ReplyCommand):
             output = f"<messageML>{self.wrap_symphony_output(output, command)}</messageML>"
         return output
 
-    def _tagged_users_note(self, command: BotCommand) -> str:
-        """Tell the agent who was tagged and how to mention them."""
-        if not command.targets:
-            return ""
-        users = ", ".join(f"{user.name or user.display_name or user.id} (user ID {user.id})" for user in command.targets)
-        return (
-            f"Users tagged in this message: {users}. To mention a user in your reply, add a mention part with their user ID. "
-            "Answer in your reply; do not post it with send_message unless the user asks you to post somewhere else."
+    def _users_note(self, command: BotCommand) -> str:
+        """Tell the agent who is asking, who was tagged, and how to mention them."""
+        notes = [f"You are answering {self._describe(command.source)}."]
+        if command.targets:
+            notes.append(f"Users tagged in this message: {', '.join(self._describe(user) for user in command.targets)}.")
+        notes.append(
+            "When asked to mention, tag, ping, or address someone, including the person asking, mention them: "
+            "in your reply, add a mention part with their user ID; in send_message content, write <@USER_ID>. "
+            "Answer in your reply; use send_message only when the user asks you to post somewhere else."
         )
+        return " ".join(notes)
+
+    @staticmethod
+    def _describe(user: User) -> str:
+        return f"{user.name or user.display_name or user.id} (user ID {user.id})"
 
     def wrap_symphony_output(self, messageml: str, command: BotCommand) -> str:
         """Hook to post-process Symphony MessageML before wrapping in <messageML>.
@@ -699,9 +704,7 @@ class AgentCommand(ReplyCommand):
             note = self._channel_context_note(command)
             if note:
                 parts.append(note)
-        tagged = self._tagged_users_note(command)
-        if tagged:
-            parts.append(tagged)
+        parts.append(self._users_note(command))
         return "\n\n".join(parts)
 
     def _channel_context_note(self, command: BotCommand) -> str:
