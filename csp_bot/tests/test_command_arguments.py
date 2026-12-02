@@ -171,13 +171,14 @@ def test_a_decorated_command_reads_ctx_params():
 
 def test_invalid_arguments_get_the_errors_and_usage_instead_of_running():
     assert _run(_bot(ConvertCommandModel()), "convert", "five", "km") == (
-        "value: Input should be a valid number, unable to parse string as a number\nUsage: `/convert <value> <unit> [<to>] [--dry-run] [<tags>...]`"
+        "value: Input should be a valid number, unable to parse string as a number\nUsage: `/convert &lt;value&gt; &lt;unit&gt; [&lt;to&gt;] [--dry-run] [&lt;tags&gt;...]`"
     )
 
 
 def test_help_detail_lists_the_arguments():
     detail = _run(_bot(ConvertCommandModel()), "help", "convert")
-    assert "Usage: `/convert <value> <unit> [<to>] [--dry-run] [<tags>...]`" in detail
+    # The tests run on Slack, which escapes <, >, and & in text and code.
+    assert "Usage: `/convert &lt;value&gt; &lt;unit&gt; [&lt;to&gt;] [--dry-run] [&lt;tags&gt;...]`" in detail
     assert "- `value` (float): Amount to convert" in detail
     assert "- `--dry-run` (flag)" in detail
 

@@ -44,7 +44,7 @@ def _help(backend: str, commands, *args: str, may_run=None) -> str:
     ("backend", "heading", "line"),
     [
         ("discord", "**Bot Commands**", "- `/ask`: Ask <anything> & get an answer"),
-        ("slack", "*Bot Commands*", "- `/ask`: Ask <anything> & get an answer"),
+        ("slack", "*Bot Commands*", "- `/ask`: Ask &lt;anything&gt; &amp; get an answer"),
         ("telegram", "<b>Bot Commands</b>", "- <code>/ask</code>: Ask &lt;anything&gt; &amp; get an answer"),
         ("symphony", "<b>Bot Commands</b>", "<li><code>/ask</code>: Ask &lt;anything&gt; &amp; get an answer</li>"),
     ],
