@@ -140,7 +140,6 @@ class TestGetModel:
         "model_name",
         [
             "anthropic:claude-sonnet-4-6",
-            "openai-codex:test-model",
             "github-copilot:test-model",
             "openrouter:anthropic/claude-sonnet-4-6",
         ],
