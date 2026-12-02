@@ -37,6 +37,7 @@ def test_raw_arguments_preserve_quotes_whitespace_and_directives(backend, payloa
         parsed = bot._extract_commands(message, backend, "room", text, [User(id="U2")])
     assert isinstance(parsed, BotCommand)
     assert parsed.args == (payload,)
-    assert parsed.targets == () and parsed.channel_id == "room"
+    # The text stays raw, but the mentioned user is still a target.
+    assert [user.id for user in parsed.targets] == ["U2"] and parsed.channel_id == "room"
     assert bot._execute_command(parsed)[0].content == payload
     resolve.assert_not_called()

@@ -5,13 +5,14 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from chatom.agent import BackendToolset
+from pydantic import BaseModel
 
 from csp_bot.commands.agent import AgentCommand
 
 
 @dataclass(frozen=True)
 class ClaudeRunResult:
-    output: str
+    output: Any
     session_id: str
 
     def all_messages(self) -> list[dict[str, str]]:
@@ -28,6 +29,7 @@ class ClaudeAgentRunner:
         *,
         model: str | None = None,
         query_fn: Any = None,
+        instructions: str | None = None,
     ) -> None:
         if query_fn is None:
             from claude_agent_sdk import query
@@ -35,6 +37,7 @@ class ClaudeAgentRunner:
             query_fn = query
         self._toolset = toolset
         self._model = model
+        self._instructions = instructions
         self._query = query_fn
 
     async def run(
@@ -43,8 +46,13 @@ class ClaudeAgentRunner:
         *,
         session_id: str | None = None,
         message_history: Sequence[Any] | None = None,
+        output_type: type[BaseModel] | None = None,
     ) -> ClaudeRunResult:
-        """Run one turn and return its output and resumable session ID."""
+        """Run one turn and return its output and resumable session ID.
+
+        With ``output_type``, Claude answers in that model's JSON schema and the
+        output is an instance of it.
+        """
         from claude_agent_sdk import ResultError, ResultMessage
 
         if session_id is None and message_history:
@@ -57,6 +65,8 @@ class ClaudeAgentRunner:
             self._toolset,
             model=self._model,
             resume=session_id,
+            system_prompt=self._instructions,
+            output_format={"type": "json_schema", "schema": output_type.model_json_schema()} if output_type else None,
         )
         claude_prompt = _claude_prompt(prompt)
         try:
@@ -73,10 +83,9 @@ class ClaudeAgentRunner:
             errors = final_result.errors or ([final_result.result] if final_result.result else [])
             raise RuntimeError("; ".join(errors) or f"Claude query failed: {final_result.subtype}")
 
-        return ClaudeRunResult(
-            output=final_result.result or "",
-            session_id=final_result.session_id,
-        )
+        structured = getattr(final_result, "structured_output", None)
+        output = output_type.model_validate(structured) if output_type is not None and structured is not None else final_result.result or ""
+        return ClaudeRunResult(output=output, session_id=final_result.session_id)
 
 
 class ClaudeAgentCommand(AgentCommand):
@@ -183,6 +192,8 @@ async def build_claude_options(
     *,
     model: str | None = None,
     resume: str | None = None,
+    output_format: dict[str, Any] | None = None,
+    system_prompt: str | None = None,
 ) -> Any:
     """Configure Claude to use only the supplied Chatom tools."""
     from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server
@@ -203,4 +214,6 @@ async def build_claude_options(
         setting_sources=[],
         model=model,
         resume=resume,
+        output_format=output_format,
+        system_prompt=system_prompt,
     )

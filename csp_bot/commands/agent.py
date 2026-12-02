@@ -23,12 +23,12 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
-from chatom import Channel, Message
+from chatom import Channel, Message, User, mention_user_for_backend
 from chatom.backend import BackendBase
-from chatom.format import Format, convert_format
-from pydantic import Field
+from chatom.format import Format, convert_format, get_format_for_backend
+from pydantic import BaseModel, Field
 
 from csp_bot.commands.base import BaseCommand, BaseCommandModel, ReplyCommand
 from csp_bot.commands.mcp import MCPServerConfig
@@ -44,7 +44,32 @@ except ImportError as e:
 
 log = logging.getLogger(__name__)
 
-__all__ = ("AgentCommand", "AgentCommandModel")
+__all__ = ("AgentCommand", "AgentCommandModel", "AgentReply")
+
+
+class ReplyText(BaseModel):
+    """Part of a reply written as Markdown."""
+
+    type: Literal["text"] = "text"
+    markdown: str = Field(description="Markdown text. Do not write user mentions here; use a mention part.")
+
+
+class ReplyMention(BaseModel):
+    """A mention of a chat user, rendered in the platform's own mention format."""
+
+    type: Literal["mention"] = "mention"
+    user_id: str = Field(description="The user's ID, as listed for tagged users or returned by lookup_user.")
+
+
+class AgentReply(BaseModel):
+    """An agent's reply, in order. Mentions are separate parts so they render as real mentions."""
+
+    # A plain union, told apart by the literal type field. A pydantic discriminator
+    # would add a "discriminator" keyword that the Claude CLI's strict schema check rejects.
+    parts: list[ReplyText | ReplyMention] = Field(
+        description="The reply in order: text parts, with a mention part wherever a user should be mentioned."
+    )
+
 
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="agent-cmd")
 
@@ -276,7 +301,7 @@ def _run_agent(
     content parts (e.g. text plus :class:`~pydantic_ai.BinaryContent`
     images), enabling multimodal input.
     """
-    coro = agent.run(prompt, message_history=message_history)
+    coro = agent.run(prompt, message_history=message_history, output_type=AgentReply)
     if loop is not None and loop.is_running():
         future = asyncio.run_coroutine_threadsafe(coro, loop)
         if control is not None:
@@ -480,6 +505,24 @@ class AgentCommand(ReplyCommand):
             block_dm_reads=True,
         )
 
+    def build_model_agent(self, command: BotCommand, instructions: str) -> Any:
+        """Return an agent for this command's ``model_name`` with ``instructions``.
+
+        ``claude-code:<model>`` runs through the Claude Agent SDK on the local
+        Claude login, so it uses a Claude subscription instead of an API key.
+        Any other name is a pydantic-ai model, as returned by :meth:`get_model`.
+        """
+        if self.model_name.startswith("claude-code:"):
+            from csp_bot.commands.claude_agent import ClaudeAgentRunner
+
+            toolset = self.build_toolset(command)
+            if toolset is None:
+                raise RuntimeError(f"No backend available for {command.backend}")
+            return ClaudeAgentRunner(toolset, model=self.model_name.removeprefix("claude-code:"), instructions=instructions)
+        from pydantic_ai import Agent
+
+        return Agent(self.get_model(), toolsets=self.build_toolsets(command), instructions=instructions)
+
     def build_toolsets(self, command: BotCommand) -> list[Any]:
         local = self.build_toolset(command)
         return ([local] if local is not None else []) + [config.build_toolset() for config in self.mcp_servers]
@@ -506,6 +549,45 @@ class AgentCommand(ReplyCommand):
 
         provider = AnthropicProvider(api_key=api_key, base_url=base_url)
         return AnthropicModel(model_name, provider=provider)
+
+    def _render_reply(self, reply: AgentReply | str, command: BotCommand) -> str:
+        """Render the agent's reply for the command's backend.
+
+        The reply is Markdown with a placeholder for each mention part. It is
+        converted to the backend's format in one pass, then each placeholder is
+        replaced by the backend's own mention, so the model never writes
+        platform markup. A plain string, from a runtime without structured
+        output, is treated as one text part.
+        """
+        parts = reply.parts if isinstance(reply, AgentReply) else [ReplyText(markdown=reply)]
+        known = {user.id: user for user in command.targets or ()}
+        markdown: list[str] = []
+        mentions: dict[str, str] = {}
+        for part in parts:
+            if isinstance(part, ReplyMention):
+                placeholder = f"\ue000{len(mentions)}\ue000"
+                user = known.get(part.user_id) or User(id=part.user_id, name=part.user_id)
+                mentions[placeholder] = mention_user_for_backend(user, command.backend)
+                markdown.append(placeholder)
+            else:
+                markdown.append(part.markdown)
+        output = convert_format("".join(markdown), Format.MARKDOWN, get_format_for_backend(command.backend)).strip()
+        for placeholder, mention in mentions.items():
+            output = output.replace(placeholder, mention)
+        # Pre-wrapping keeps the Symphony backend from treating the content as plain text.
+        if command.backend == "symphony":
+            output = f"<messageML>{self.wrap_symphony_output(output, command)}</messageML>"
+        return output
+
+    def _tagged_users_note(self, command: BotCommand) -> str:
+        """Tell the agent who was tagged and how to mention them."""
+        if not command.targets:
+            return ""
+        users = ", ".join(f"{user.name or user.display_name or user.id} (user ID {user.id})" for user in command.targets)
+        return (
+            f"Users tagged in this message: {users}. To mention a user in your reply, add a mention part with their user ID. "
+            "Answer in your reply; do not post it with send_message unless the user asks you to post somewhere else."
+        )
 
     def wrap_symphony_output(self, messageml: str, command: BotCommand) -> str:
         """Hook to post-process Symphony MessageML before wrapping in <messageML>.
@@ -602,6 +684,9 @@ class AgentCommand(ReplyCommand):
             note = self._channel_context_note(command)
             if note:
                 parts.append(note)
+        tagged = self._tagged_users_note(command)
+        if tagged:
+            parts.append(tagged)
         return "\n\n".join(parts)
 
     def _channel_context_note(self, command: BotCommand) -> str:
@@ -846,7 +931,7 @@ class AgentCommand(ReplyCommand):
         self._run_controls.pop(key, None)
         try:
             result = future.result()
-            output = str(result.output) if hasattr(result, "output") else str(result)
+            output = result.output if hasattr(result, "output") else str(result)
 
             # Persist conversation history in session
             session = self._get_session(command) or self._create_session(command)
@@ -863,13 +948,7 @@ class AgentCommand(ReplyCommand):
                 metadata={"backend": command.backend},
             )
 
-        # For Symphony, LLM output is markdown that must be converted to
-        # MessageML.  Pre-wrapping here prevents the backend from treating
-        # the content as pre-formatted MessageML.
-        if command.backend == "symphony":
-            messageml = convert_format(output, Format.MARKDOWN, Format.SYMPHONY_MESSAGEML)
-            messageml = self.wrap_symphony_output(messageml, command)
-            output = f"<messageML>{messageml}</messageML>"
+        output = self._render_reply(output if isinstance(output, AgentReply) else str(output), command)
 
         # Build response — include session key in metadata so the bot can
         # associate the response message ID back to the session later.

@@ -85,7 +85,7 @@ def test_messages_without_mention_texts_still_match_by_id():
     assert [user.id for user in command.targets] == ["U2"]
 
 
-def test_raw_argument_commands_keep_their_text():
-    command = _extract("zulip", '/raw {"to": "@**Bo**"}', [("43", "@**Bo**")])
-    assert command.args == ('{"to": "@**Bo**"}',)
-    assert command.targets == ()
+def test_raw_argument_commands_keep_their_text_and_get_targets():
+    command = _extract("zulip", "/raw ask @**Bo** about @**Alice|42**", [("42", "@**Alice|42**"), ("43", "@**Bo**")])
+    assert command.args == ("ask @**Bo** about @**Alice|42**",)
+    assert [user.id for user in command.targets] == ["43", "42"]
