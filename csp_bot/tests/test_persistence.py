@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from chatom import Message, User
 
 from csp_bot.persistence import FsspecStateStore, InMemoryStateStore, ScheduledCommandRecord, ScheduleStore, StoredRecord
@@ -211,3 +212,18 @@ class TestScheduleStore:
         assert record.command.command == "echo"
         assert record.command.message.id == "msg1"
         assert record.command.source.id == "U123"
+
+
+def test_fsspec_store_explains_the_missing_extra(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def without_fsspec(name, *args, **kwargs):
+        if name == "fsspec":
+            raise ImportError("No module named 'fsspec'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_fsspec)
+    with pytest.raises(ImportError, match=r"csp-bot\[persistence\]"):
+        FsspecStateStore("memory://state")

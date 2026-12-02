@@ -295,8 +295,9 @@ IRC account admin rights only on a network that protects nicknames.
 ### Changing permissions from chat
 
 Configured permissions and identities are fixed. Admins can add to them from
-chat, and those changes are kept in the bot's `state_store`. Without a state
-store, `/perms` and `/link` can only list. Entries from the configuration cannot
+chat, and those changes are kept in the bot's `state_store`.
+`csp_bot.FsspecStateStore` needs the `persistence` extra:
+`pip install 'csp-bot[persistence]'`. Without a state store, `/perms` and `/link` can only list. Entries from the configuration cannot
 be removed from chat. A mentioned user who belongs to an identity is added by
 the identity's name.
 

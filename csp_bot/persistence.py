@@ -180,7 +180,10 @@ class FsspecStateStore:
     """
 
     def __init__(self, url: str, **storage_options: Any) -> None:
-        import fsspec
+        try:
+            import fsspec
+        except ImportError:
+            raise ImportError("FsspecStateStore needs fsspec. Install it with: pip install 'csp-bot[persistence]'") from None
 
         self._mapper = fsspec.get_mapper(url, create=True, **storage_options)
         self._lock = threading.Lock()

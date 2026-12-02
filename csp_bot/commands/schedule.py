@@ -11,7 +11,9 @@ from croniter import croniter
 
 from csp_bot.structs import BotCommand
 
+from .arguments import ArgumentError, parse_arguments
 from .base import BaseCommand, BaseCommandModel, ReplyCommand
+from .describe import command_info
 
 if TYPE_CHECKING:
     from csp_bot import Bot
@@ -106,6 +108,14 @@ class ScheduleCommand(ReplyCommand):
                 raise TypeError("The inner command is unavailable on this backend")
             if getattr(runner, "admin", False) and inner.channel_id != origin:
                 raise ValueError("Management commands cannot redirect to another channel")
+            args_model = getattr(runner, "args_model", None)
+            if args_model is not None:
+                # Check the arguments now rather than when the schedule fires.
+                probe = runner.preexecute(inner.copy()) if isinstance(runner, BaseCommand) else inner
+                try:
+                    parse_arguments(args_model, (probe or inner).args)
+                except ArgumentError as error:
+                    raise ValueError(f"/{name} {'; '.join(error.errors)} (usage: {command_info(name, runner).usage})") from None
             inner.schedule = cron
             inner.delay = due if not cron else None
             inner.prepare_on_run = True

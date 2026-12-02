@@ -408,3 +408,17 @@ def test_permissions_identities_and_store_compose_from_config(tmp_path):
     assert config.permissions.is_admin({"slack:U1"})
     assert not config.permissions.may_run({"slack:intern"}, "jobs")
     assert isinstance(config.state_store, FsspecStateStore)
+
+
+def test_permission_entries_that_name_nothing_are_logged(caplog):
+    permissions = Permissions(
+        admins=["tim", "slack:boss"],
+        commands={"permissions": Permissions(denied=["slack:x"]), "nosuch": Permissions(), "echo": Permissions(allowed=["fans"])},
+    )
+    with caplog.at_level("WARNING", logger="csp_bot.bot"):
+        _bot(permissions, identities={"tim": _identity(refs=["slack:T"])})
+    warnings = "\n".join(record.getMessage() for record in caplog.records)
+    assert "Permissions for /permissions are ignored: it is an alias of /perms" in warnings
+    assert "Permissions for /nosuch are ignored: no command by that name is loaded" in warnings
+    assert "'fans' names no identity" in warnings
+    assert "'tim'" not in warnings and "slack:boss" not in warnings and "/echo" not in warnings
