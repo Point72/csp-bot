@@ -16,6 +16,7 @@ from csp_bot.commands.claude_agent import (
     build_claude_options,
     build_claude_tools,
 )
+from csp_bot.commands.mcp import MCPServerConfig
 
 
 class ConcreteClaudeAgentCommand(ClaudeAgentCommand):
@@ -115,6 +116,20 @@ def test_build_claude_options_exposes_only_chatom_tools():
     assert set(options.mcp_servers) == {"chatom-mock"}
     assert "mcp__chatom-mock__read_channel_history" in options.allowed_tools
     assert "mcp__chatom-mock__send_message" in options.allowed_tools
+
+
+def test_build_claude_options_adds_configured_mcp_servers(monkeypatch):
+    monkeypatch.setenv("DOCS_TOKEN", "secret")
+    servers = [
+        MCPServerConfig(url="https://docs.example.com/mcp", prefix="docs", headers_env={"Authorization": "DOCS_TOKEN"}),
+        MCPServerConfig(url="https://search.example.com/mcp", prefix="search", tools=["find"]),
+    ]
+    options = asyncio.run(build_claude_options(_toolset(), mcp_servers=servers))
+
+    assert options.mcp_servers["docs"] == {"type": "http", "url": "https://docs.example.com/mcp", "headers": {"Authorization": "secret"}}
+    assert options.mcp_servers["search"] == {"type": "http", "url": "https://search.example.com/mcp", "headers": {}}
+    assert {"mcp__docs", "mcp__search__find", "mcp__chatom-mock__send_message"} <= set(options.allowed_tools)
+    assert "mcp__search" not in options.allowed_tools
 
 
 def test_claude_runner_returns_output_and_resumes_session():

@@ -125,8 +125,9 @@ def test_a_claude_code_model_runs_through_the_claude_agent_sdk(monkeypatch):
     pytest.importorskip("claude_agent_sdk")
     from csp_bot.commands.claude_agent import ClaudeAgentRunner
 
-    command = Ask(model_name="claude-code:claude-sonnet-4-6")
+    command = Ask(model_name="claude-code:claude-sonnet-4-6", mcp_servers=[{"url": "https://mcp.example.com/mcp", "prefix": "docs"}])
     monkeypatch.setattr(command, "build_toolset", lambda _command: object())
     runner = command.build_model_agent(_command("slack"), "Be brief.")
     assert isinstance(runner, ClaudeAgentRunner)
     assert (runner._model, runner._instructions) == ("claude-sonnet-4-6", "Be brief.")
+    assert [server.prefix for server in runner._mcp_servers] == ["docs"]
