@@ -457,7 +457,7 @@ class TestExecute:
         release = threading.Event()
 
         class BlockingAgent:
-            async def run(self, prompt, message_history=None):
+            async def run(self, prompt, message_history=None, output_type=None):
                 started.set()
                 try:
                     while not release.is_set():
@@ -515,7 +515,7 @@ class TestRunAgent:
         release = threading.Event()
 
         class BlockingAgent:
-            async def run(self, prompt, message_history=None):
+            async def run(self, prompt, message_history=None, output_type=None):
                 while not release.is_set():
                     await asyncio.sleep(0.01)
 
@@ -534,7 +534,7 @@ class TestRunAgent:
 
     def test_uses_threadsafe_submission_for_running_backend_loop(self):
         class FakeAgent:
-            async def run(self, prompt, message_history=None):
+            async def run(self, prompt, message_history=None, output_type=None):
                 await asyncio.sleep(0)
                 return {"prompt": prompt, "message_history": message_history}
 

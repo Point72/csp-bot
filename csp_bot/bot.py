@@ -1243,7 +1243,8 @@ class Bot(GatewayModule):
 
             # Parse arguments and tagged users
             if raw_args:
-                args, target_users, target_channel = tokens[1:], [], ""
+                # The text stays as written; the tagged users are still the targets.
+                args, target_users, target_channel = tokens[1:], self._mentions_in_text_order(content, msg, filtered_mentions), ""
             else:
                 mapped = {user.id for user in placeholders.values()}
                 unmapped = [user for user in filtered_mentions if user.id not in mapped]
@@ -1377,6 +1378,17 @@ class Bot(GatewayModule):
 
         log.info(f"Routing reply to active agent session: command={command_name}, user={source.id}")
         return self._prepare_command(bot_cmd)
+
+    @staticmethod
+    def _mentions_in_text_order(content: str, msg: Message, mentions: list[User]) -> list[User]:
+        """Return ``mentions`` ordered by where their text appears in ``content``; unknown ones go last."""
+        texts = getattr(msg, "mention_texts", None) or {}
+
+        def position(user: User) -> int:
+            index = content.find(texts[user.id]) if texts.get(user.id) else -1
+            return index if index >= 0 else len(content)
+
+        return sorted(mentions, key=position)
 
     @staticmethod
     def _replace_mentions(content: str, msg: Message, mentions: list[User], bot_id: str | None) -> tuple[str, dict[str, User]]:
