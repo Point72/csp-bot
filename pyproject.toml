@@ -39,7 +39,7 @@ classifiers = [
 dependencies = [
     "beautifulsoup4",
     "ccflow>=0.5.2",
-    "chatom>=0.2.8",
+    "chatom>=0.2.10",
     "croniter",
     "csp>=0.9,<1",
     "csp-gateway>=2.5,<4",
