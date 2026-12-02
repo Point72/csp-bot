@@ -1091,7 +1091,7 @@ class TestPromptPrefix:
 
     def test_inject_channel_false_omits_note(self, cmd, bot_command):
         cmd.inject_channel = False
-        assert cmd._prompt_prefix(bot_command) == ""
+        assert "Context:" not in cmd._prompt_prefix(bot_command)
 
     def test_root_prompt_prepended(self, cmd, bot_command):
         cmd.root_prompt = "ROOT RULES"
@@ -1102,7 +1102,9 @@ class TestPromptPrefix:
     def test_root_prompt_only_when_channel_disabled(self, cmd, bot_command):
         cmd.inject_channel = False
         cmd.root_prompt = "ROOT RULES"
-        assert cmd._prompt_prefix(bot_command) == "ROOT RULES"
+        prefix = cmd._prompt_prefix(bot_command)
+        assert prefix.startswith("ROOT RULES\n\nYou are answering")
+        assert "Context:" not in prefix
 
     def test_build_root_prompt_override(self, bot_command):
         class CustomRoot(ConcreteAgentCommand):
