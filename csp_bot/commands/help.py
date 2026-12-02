@@ -6,6 +6,7 @@ from typing import Any
 
 from chatom import Message
 from chatom.format import Bold, Code, FormattedMessage, LineBreak, ListItem, Span, Text, UnorderedList
+from pydantic import BaseModel
 
 from csp_bot.structs import BotCommand
 
@@ -19,6 +20,22 @@ def _detail(name: str, runner: Any) -> FormattedMessage:
     """Return a command's detailed help: its own help_message(), or one built from its metadata."""
     help_message = getattr(runner, "help_message", None)
     return help_message() if callable(help_message) else command_help_message(command_info(name, runner))
+
+
+def _bold_literals(node: Any) -> Any:
+    """Return ``node`` with each inline Code node replaced by bold text.
+
+    Symphony draws inline code as a full-width block, so a help listing with a
+    code span per command name becomes a column of blocks.
+    """
+    if isinstance(node, Code):
+        return Bold(child=Text(content=node.content))
+    if isinstance(node, list):
+        return [_bold_literals(item) for item in node]
+    if isinstance(node, BaseModel):
+        updates = {name: _bold_literals(value) for name in type(node).model_fields if isinstance(value := getattr(node, name), (BaseModel, list))}
+        return node.model_copy(update=updates)
+    return node
 
 
 def _listing(commands: dict[str, Any]) -> FormattedMessage:
@@ -94,6 +111,8 @@ class HelpCommand(ReplyCommand):
                         Span(children=[Text(content=f"Unknown command /{name}. Send "), Code(content="/help"), Text(content=" to see commands.")])
                     )
 
+        if command.backend == "symphony":
+            message = _bold_literals(message)
         return Message(
             content=message.render_for(command.backend),
             channel=command.channel,
