@@ -192,7 +192,9 @@ gateway:
 | GitHub Copilot token                | `github-copilot:<model>`        |
 | OpenRouter API key                  | `openrouter:<provider>/<model>` |
 
-Use `codex login` before selecting `openai-codex:`. For the other providers,
+Use `codex login` before selecting `openai-codex:`. The bot reads the login
+from `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`) and writes refreshed
+tokens back to it, because each refresh token works only once. For the other providers,
 set the environment variables documented by PydanticAI for that provider.
 Provider credentials are resolved by PydanticAI and are not stored by
 `csp-bot`.

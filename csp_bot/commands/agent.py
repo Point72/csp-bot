@@ -530,11 +530,21 @@ class AgentCommand(ReplyCommand):
     def get_model(self, model_name: str | None = None) -> Any:
         """Return a model instance configured from environment variables.
 
-        Fully qualified model names are resolved by PydanticAI. Bare model names
-        retain the Anthropic gateway configuration used by existing commands.
+        Fully qualified model names are resolved by PydanticAI. ``openai-codex``
+        models keep the Codex CLI's login current when their tokens refresh.
+        Bare model names retain the Anthropic gateway configuration used by
+        existing commands.
         """
         if model_name is None:
             model_name = self.model_name
+
+        if model_name.startswith("openai-codex:"):
+            from pydantic_ai.models.openai_codex import OpenAICodexModel
+            from pydantic_ai.providers.openai_codex import OpenAICodexProvider
+
+            from csp_bot.commands.codex import CodexAuthFile
+
+            return OpenAICodexModel(model_name.partition(":")[2], provider=OpenAICodexProvider(credential_source=CodexAuthFile()))
 
         if ":" in model_name:
             from pydantic_ai.models import infer_model
