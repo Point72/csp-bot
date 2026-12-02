@@ -518,7 +518,12 @@ class AgentCommand(ReplyCommand):
             toolset = self.build_toolset(command)
             if toolset is None:
                 raise RuntimeError(f"No backend available for {command.backend}")
-            return ClaudeAgentRunner(toolset, model=self.model_name.removeprefix("claude-code:"), instructions=instructions)
+            return ClaudeAgentRunner(
+                toolset,
+                model=self.model_name.removeprefix("claude-code:"),
+                instructions=instructions,
+                mcp_servers=self.mcp_servers,
+            )
         from pydantic_ai import Agent
 
         return Agent(self.get_model(), toolsets=self.build_toolsets(command), instructions=instructions)

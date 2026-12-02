@@ -8,6 +8,7 @@ from chatom.agent import BackendToolset
 from pydantic import BaseModel
 
 from csp_bot.commands.agent import AgentCommand
+from csp_bot.commands.mcp import MCPServerConfig
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class ClaudeAgentRunner:
         model: str | None = None,
         query_fn: Any = None,
         instructions: str | None = None,
+        mcp_servers: Sequence[MCPServerConfig] = (),
     ) -> None:
         if query_fn is None:
             from claude_agent_sdk import query
@@ -38,6 +40,7 @@ class ClaudeAgentRunner:
         self._toolset = toolset
         self._model = model
         self._instructions = instructions
+        self._mcp_servers = mcp_servers
         self._query = query_fn
 
     async def run(
@@ -66,6 +69,7 @@ class ClaudeAgentRunner:
             model=self._model,
             resume=session_id,
             system_prompt=self._instructions,
+            mcp_servers=self._mcp_servers,
             output_format={"type": "json_schema", "schema": output_type.model_json_schema()} if output_type else None,
         )
         claude_prompt = _claude_prompt(prompt)
@@ -95,7 +99,7 @@ class ClaudeAgentCommand(AgentCommand):
         toolset = self.build_toolset(command)
         if toolset is None:
             raise RuntimeError("Claude agent command requires a connected backend")
-        return ClaudeAgentRunner(toolset, model=self.model_name)
+        return ClaudeAgentRunner(toolset, model=self.model_name, mcp_servers=self.mcp_servers)
 
 
 def _claude_prompt(prompt: str | Sequence[Any]) -> Any:
@@ -194,22 +198,22 @@ async def build_claude_options(
     resume: str | None = None,
     output_format: dict[str, Any] | None = None,
     system_prompt: str | None = None,
+    mcp_servers: Sequence[MCPServerConfig] = (),
 ) -> Any:
-    """Configure Claude to use only the supplied Chatom tools."""
+    """Configure Claude to use only the supplied Chatom tools and MCP servers."""
     from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server
 
     server_name = toolset.id or "chatom"
     tools = await build_claude_tools(toolset)
     allowed_tools = [f"mcp__{server_name}__{tool.name}" for tool in tools]
+    servers = {server_name: create_sdk_mcp_server(name=server_name, tools=tools)}
+    for config in mcp_servers:
+        servers[config.prefix] = config.claude_config()
+        allowed_tools += config.claude_allowed_tools()
     return ClaudeAgentOptions(
         tools=[],
         allowed_tools=allowed_tools,
-        mcp_servers={
-            server_name: create_sdk_mcp_server(
-                name=server_name,
-                tools=tools,
-            )
-        },
+        mcp_servers=servers,
         strict_mcp_config=True,
         setting_sources=[],
         model=model,

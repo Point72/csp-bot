@@ -241,6 +241,7 @@ gateway:
     model_name: "claude-sonnet-4-6"
 ```
 
-The Claude runtime exposes only the invocation backend's Chatom MCP tools. It
-does not enable Claude Code's file, shell, or ambient project tools. Claude
-Agent SDK authentication is resolved by the SDK in the bot process environment.
+The Claude runtime exposes the invocation backend's Chatom MCP tools and the
+command's `mcp_servers`. It does not enable Claude Code's file, shell, or
+ambient project tools. Claude Agent SDK authentication is resolved by the SDK
+in the bot process environment.
