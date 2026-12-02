@@ -1201,6 +1201,9 @@ class Bot(GatewayModule):
             # Tokenize the command
             raw_tokens = content.split(maxsplit=1)
             raw_args = getattr(self._commands.get(self.resolve_command(raw_tokens[0])), "raw_args", False)
+            placeholders: dict[str, User] = {}
+            if not raw_args:
+                content, placeholders = self._replace_mentions(content, msg, mentions, self._get_bot_id(backend))
             tokens = raw_tokens if raw_args else next(reader(StringIO(content), delimiter=" ", quotechar='"', skipinitialspace=True))
             if not tokens:
                 return None
@@ -1220,7 +1223,9 @@ class Bot(GatewayModule):
             if raw_args:
                 args, target_users, target_channel = tokens[1:], [], ""
             else:
-                args, target_users, target_channel = self._parse_command_args(tokens[1:], filtered_mentions, backend)
+                mapped = {user.id for user in placeholders.values()}
+                unmapped = [user for user in filtered_mentions if user.id not in mapped]
+                args, target_users, target_channel = self._parse_command_args(tokens[1:], unmapped, backend, placeholders)
 
             # Resolve channel name to ID if a target channel was specified
             target_channel_name = ""
@@ -1351,17 +1356,40 @@ class Bot(GatewayModule):
         log.info(f"Routing reply to active agent session: command={command_name}, user={source.id}")
         return self._prepare_command(bot_cmd)
 
+    @staticmethod
+    def _replace_mentions(content: str, msg: Message, mentions: list[User], bot_id: str | None) -> tuple[str, dict[str, User]]:
+        """Replace the text of each mention with a placeholder word.
+
+        A mention can be written as a name, such as "Alice Smith" on Matrix or
+        "@**Alice Smith**" on Zulip, so it cannot be found by splitting the
+        text into words and looking for user IDs. chatom reports the text of
+        each mention in ``mention_texts``; replacing it keeps a mention one
+        argument and maps it back to its user, in the order it appears.
+        """
+        placeholders: dict[str, User] = {}
+        mention_texts = getattr(msg, "mention_texts", None) or {}
+        for user in mentions:
+            text = mention_texts.get(user.id)
+            if user.id == bot_id or not text or text not in content:
+                continue
+            placeholder = f"\ue000{len(placeholders)}\ue000"
+            content = content.replace(text, f" {placeholder} ", 1)
+            placeholders[placeholder] = user
+        return content.strip(), placeholders
+
     def _parse_command_args(
         self,
         tokens: list[str],
         mentions: list[User],
         backend: str,
+        placeholders: dict[str, User] | None = None,
     ) -> tuple[list[str], list[User], str]:
         """Parse command arguments, extracting tagged users and channels."""
         args = []
         target_users = []
         target_channel = ""
         skip_indices = set()
+        placeholders = placeholders or {}
 
         # For Symphony, we need special handling since mentions in the stripped
         # text are names like "@Paine," but our mentions list has user IDs.
@@ -1370,6 +1398,10 @@ class Bot(GatewayModule):
 
         for i, token in enumerate(tokens):
             if i in skip_indices:
+                continue
+
+            if token.strip() in placeholders:
+                target_users.append(placeholders[token.strip()])
                 continue
 
             # Handle /channel, /room, !channel, or !room directive
