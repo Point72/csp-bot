@@ -899,6 +899,9 @@ class Bot(GatewayModule):
                         log.debug(f"Processing result item type: {type(item).__name__}, isinstance(Message): {isinstance(item, Message)}")
                         if isinstance(item, Message):
                             log.debug(f"Adding message to buffer: {item.content[:100] if item.content else 'empty'}...")
+                            # The sent-message catalog records who ran the command and whom it mentioned.
+                            item.metadata.setdefault("requested_by", command.source.id if command.source else "")
+                            item.metadata.setdefault("recipients", [user.id for user in command.targets or () if user.id])
                             s_buffer.append(item)
                             # Track agent session responses for reply continuity
                             self._track_agent_session_response(item, command)
