@@ -46,7 +46,7 @@ def _help(backend: str, commands, *args: str, may_run=None) -> str:
         ("discord", "**Bot Commands**", "- `/ask`: Ask <anything> & get an answer"),
         ("slack", "*Bot Commands*", "- `/ask`: Ask &lt;anything&gt; &amp; get an answer"),
         ("telegram", "<b>Bot Commands</b>", "- <code>/ask</code>: Ask &lt;anything&gt; &amp; get an answer"),
-        ("symphony", "<b>Bot Commands</b>", "<li><code>/ask</code>: Ask &lt;anything&gt; &amp; get an answer</li>"),
+        ("symphony", "<b>Bot Commands</b>", "<li><b>/ask</b>: Ask &lt;anything&gt; &amp; get an answer</li>"),
     ],
 )
 def test_listing_is_one_line_per_command(backend, heading, line):
@@ -117,6 +117,14 @@ def test_detail_shows_aliases_examples_and_admin():
     assert "Also: `/wipe`" in detail
     assert "- `/purge 10`" in detail
     assert detail.endswith("Admins only.")
+
+
+def test_symphony_detail_has_no_code_blocks():
+    runner = SimpleNamespace(name="Purge", help="Delete messages.", usage="/purge <count>", aliases=("wipe",), examples=("/purge 10",), backends=[])
+    detail = _help("symphony", {"purge": runner}, "purge")
+    assert "<code>" not in detail
+    assert "Usage: <b>/purge &lt;count&gt;</b>" in detail
+    assert "<b>/wipe</b>" in detail and "<li><b>/purge 10</b></li>" in detail
 
 
 def test_detail_uses_the_commands_own_help_message():
