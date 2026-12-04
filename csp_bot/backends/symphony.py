@@ -11,22 +11,15 @@ __all__ = (
     "SymphonyUser",
 )
 
+from chatom.symphony import (
+    SymphonyConfig,
+    SymphonyMessage,
+    SymphonyPresenceStatus,
+    SymphonyUser,
+)
+
+# The adapter is optional; Bot reports which package to install when a configured backend lacks it.
 try:
-    from chatom.symphony import (
-        SymphonyConfig,
-        SymphonyMessage,
-        SymphonyPresenceStatus,
-        SymphonyUser,
-    )
     from csp_adapter_symphony.v1 import SymphonyAdapter
 except ImportError:
-    from chatom import Message as ChatomMessage, User as ChatomUser
-    from pydantic import BaseModel
-
-    class SymphonyConfig(BaseModel):
-        """Placeholder when chatom.symphony is not available."""
-
     SymphonyAdapter = None
-    SymphonyMessage = ChatomMessage
-    SymphonyUser = ChatomUser
-    SymphonyPresenceStatus = None

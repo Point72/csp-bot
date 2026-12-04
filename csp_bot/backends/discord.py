@@ -10,20 +10,14 @@ __all__ = (
     "DiscordUser",
 )
 
+from chatom.discord import (
+    DiscordConfig,
+    DiscordMessage,
+    DiscordUser,
+)
+
+# The adapter is optional; Bot reports which package to install when a configured backend lacks it.
 try:
-    from chatom.discord import (
-        DiscordConfig,
-        DiscordMessage,
-        DiscordUser,
-    )
     from csp_adapter_discord import DiscordAdapter
 except ImportError:
-    from chatom import Message as ChatomMessage, User as ChatomUser
-    from pydantic import BaseModel
-
-    class DiscordConfig(BaseModel):
-        """Placeholder when chatom.discord is not available."""
-
     DiscordAdapter = None
-    DiscordMessage = ChatomMessage
-    DiscordUser = ChatomUser

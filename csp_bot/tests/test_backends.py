@@ -18,6 +18,25 @@ class TestBackendImports:
         assert SymphonyAdapter is not None
         assert SymphonyMessage is not None
 
+    def test_missing_adapter_keeps_the_chatom_config(self, monkeypatch):
+        """Without its adapter, a backend still validates chatom's config, so Bot can name the package to install."""
+        import importlib
+        import sys
+
+        from chatom.zulip import ZulipConfig as ChatomZulipConfig
+
+        import csp_bot.backends.zulip as module
+
+        monkeypatch.setitem(sys.modules, "csp_adapter_zulip", None)
+        try:
+            importlib.reload(module)
+            assert module.ZulipAdapter is None
+            assert module.ZulipConfig is ChatomZulipConfig
+        finally:
+            monkeypatch.undo()
+            importlib.reload(module)
+        assert module.ZulipAdapter is not None
+
 
 class TestChatomIntegration:
     """Tests for chatom integration."""

@@ -10,20 +10,14 @@ __all__ = (
     "MatrixUser",
 )
 
+from chatom.matrix import (
+    MatrixConfig,
+    MatrixMessage,
+    MatrixUser,
+)
+
+# The adapter is optional; Bot reports which package to install when a configured backend lacks it.
 try:
-    from chatom.matrix import (
-        MatrixConfig,
-        MatrixMessage,
-        MatrixUser,
-    )
     from csp_adapter_matrix import MatrixAdapter
 except ImportError:
-    from chatom import Message as ChatomMessage, User as ChatomUser
-    from pydantic import BaseModel
-
-    class MatrixConfig(BaseModel):
-        """Placeholder when chatom.matrix is not available."""
-
     MatrixAdapter = None
-    MatrixMessage = ChatomMessage
-    MatrixUser = ChatomUser

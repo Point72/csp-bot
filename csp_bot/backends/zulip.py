@@ -10,20 +10,14 @@ __all__ = (
     "ZulipUser",
 )
 
+from chatom.zulip import (
+    ZulipConfig,
+    ZulipMessage,
+    ZulipUser,
+)
+
+# The adapter is optional; Bot reports which package to install when a configured backend lacks it.
 try:
-    from chatom.zulip import (
-        ZulipConfig,
-        ZulipMessage,
-        ZulipUser,
-    )
     from csp_adapter_zulip import ZulipAdapter
 except ImportError:
-    from chatom import Message as ChatomMessage, User as ChatomUser
-    from pydantic import BaseModel
-
-    class ZulipConfig(BaseModel):
-        """Placeholder when chatom.zulip is not available."""
-
     ZulipAdapter = None
-    ZulipMessage = ChatomMessage
-    ZulipUser = ChatomUser
