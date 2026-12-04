@@ -5,8 +5,9 @@ A simple command that echoes back messages using FormattedMessage.
 
 from logging import getLogger
 
-from chatom import Message
-from chatom.format import FormattedMessage, Text, UserMention
+from chatom import Message, mention_user_for_backend
+from chatom.format import FormattedMessage, Text
+from chatom.format.text import Raw
 
 from csp_bot.structs import BotCommand
 
@@ -45,12 +46,8 @@ class EchoCommand(ReplyToOtherCommand):
         for target in command.targets:
             if msg.content:
                 msg.content.append(Text(content=" "))
-            msg.content.append(
-                UserMention(
-                    user_id=target.id,
-                    display_name=getattr(target, "display_name", "") or getattr(target, "name", "") or "",
-                )
-            )
+            # The backend's own mention syntax; Zulip needs @**name|id**, which no chatom format renders.
+            msg.content.append(Raw(content=mention_user_for_backend(target, command.backend)))
 
         return Message(
             content=msg.render_for(command.backend),

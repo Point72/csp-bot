@@ -115,6 +115,16 @@ def test_whoami_shows_stable_identity(bot, user, role):
     assert f"Role: {role}" in content
 
 
+def test_whoami_keeps_its_lines_on_html_backends(bot):
+    content = _content(bot, _command("whoami", backend="symphony"))
+    assert "Backend: symphony<br/>User ID: admin<br/>" in content
+
+
+def test_usage_replies_escape_placeholders(bot):
+    content = _content(bot, _command("logs", ("abc",)))
+    assert "[--level &lt;level&gt;]" in content
+
+
 def test_logs_return_requested_tail(bot):
     content = _content(bot, _command("logs", ("2",)))
     assert "second" in content and "third" in content

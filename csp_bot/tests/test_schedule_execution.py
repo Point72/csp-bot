@@ -292,8 +292,14 @@ def test_inner_arguments_are_checked_when_scheduling(text):
     commands, messages = _create(bot, text)
     assert commands == []
     assert "Cannot schedule: /countdown times:" in messages[0].content
-    assert "(usage: /countdown <times>)" in messages[0].content
+    # Slack text escapes angle brackets.
+    assert "(usage: /countdown &lt;times&gt;)" in messages[0].content
     assert bot._schedule_store.records() == []
+
+
+def test_empty_schedule_list_says_so():
+    _, messages = _create(_bot(), "/schedule list")
+    assert messages[0].content == "No scheduled commands."
 
 
 def test_valid_inner_arguments_are_scheduled():

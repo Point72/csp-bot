@@ -9,12 +9,22 @@ from typing import Union
 
 from ccflow import BaseModel
 from chatom import Message
-from chatom.format import FormattedMessage
+from chatom.format import FormattedMessage, LineBreak, Text
 from pydantic import BaseModel as PydanticBaseModel
 
 from csp_bot.structs import Backend, BotCommand, BotMessage, CommandVariant
 
 from .describe import command_help_message, command_info
+
+
+def render_text(command: BotCommand, content: str) -> str:
+    """Render plain text for the command's backend, escaped for its format, with each newline kept as a line break."""
+    message = FormattedMessage()
+    for index, line in enumerate(content.split("\n")):
+        if index:
+            message.content.append(LineBreak())
+        message.content.append(Text(content=line))
+    return message.render_for(command.backend)
 
 
 class BaseCommand(ABC):
