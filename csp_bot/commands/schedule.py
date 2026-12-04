@@ -12,7 +12,7 @@ from croniter import croniter
 from csp_bot.structs import BotCommand
 
 from .arguments import ArgumentError, parse_arguments
-from .base import BaseCommand, BaseCommandModel, ReplyCommand
+from .base import BaseCommand, BaseCommandModel, ReplyCommand, render_text
 from .describe import command_info
 
 if TYPE_CHECKING:
@@ -56,6 +56,9 @@ class ScheduleCommand(ReplyCommand):
                         or self._bot._is_command_admin(command.command, command.backend, command.source.id)
                     )
                 ]
+                if not records:
+                    message.content = render_text(command, "No scheduled commands.")
+                    return message
                 rows = [{"ID": record.schedule_id, "Command": f"/{record.command.command}"} for record in records]
                 formatted = FormattedMessage(
                     content=[Bold(child=Text(content="Scheduled Commands")), Table.from_dict_list(rows, columns=["ID", "Command"])]
@@ -74,7 +77,7 @@ class ScheduleCommand(ReplyCommand):
                 ):
                     raise ValueError("Unknown schedule or permission denied")
                 self._bot._remove_scheduled_command(header[1])
-                message.content = f"Removed schedule {header[1]}."
+                message.content = render_text(command, f"Removed schedule {header[1]}.")
                 return message
             if len(parts) != 2 or not parts[1]:
                 raise ValueError("Use -- before the command to run")
@@ -120,10 +123,10 @@ class ScheduleCommand(ReplyCommand):
             inner.delay = due if not cron else None
             inner.prepare_on_run = True
             record = schedule.put(inner, next_run_at=due)
-            message.content = f"Scheduled /{inner.command}. ID: {record.schedule_id}. Next run: {due.isoformat()} (UTC)."
+            message.content = render_text(command, f"Scheduled /{inner.command}. ID: {record.schedule_id}. Next run: {due.isoformat()} (UTC).")
             return [inner, message]
         except (ValueError, TypeError, OverflowError) as exc:
-            message.content = f"Cannot schedule: {exc}. Usage: {self.usage()}"
+            message.content = render_text(command, f"Cannot schedule: {exc}. Usage: {self.usage()}")
             return message
 
 

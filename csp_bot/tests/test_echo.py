@@ -115,6 +115,22 @@ class TestEchoCommand:
         # Should contain the mention
         assert "<@u123>" in result.content or "testuser" in result.content
 
+    def test_mentions_use_the_backend_syntax(self):
+        """Zulip mentions need @**name|id**, which plain Markdown does not produce."""
+        bot_cmd = BotCommand(
+            backend="zulip",
+            command="echo",
+            args=(),
+            channel_id="ch1",
+            channel_name="test-channel",
+            source=User(id="u1", name="sender"),
+            targets=(User(id="1002", name="Other Person"),),
+            variant=CommandVariant.REPLY_TO_OTHER,
+            message=Message(content="test"),
+        )
+
+        assert EchoCommand().execute(bot_cmd).content == "@**Other Person|1002**"
+
 
 class TestEchoCommandModel:
     """Tests for the EchoCommandModel."""

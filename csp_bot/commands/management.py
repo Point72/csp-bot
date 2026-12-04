@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING
 
 from chatom import Account, Channel, LinkedIdentity, Message
 from chatom.base.capabilities import Capability
-from chatom.format import CodeBlock, FormattedMessage, LineBreak, Text
+from chatom.format import CodeBlock, FormattedMessage, Text
 from pydantic import ValidationError
 
 from csp_bot.permissions import CommandPermissions, Entry, PermissionKind
 from csp_bot.structs import BotCommand
 
-from .base import BaseCommand, BaseCommandModel, ReplyCommand
+from .base import BaseCommand, BaseCommandModel, ReplyCommand, render_text
 
 if TYPE_CHECKING:
     from chatom.backend import BackendBase
@@ -164,7 +164,7 @@ class WhoamiCommand(ManagementCommand):
         identities = [self._bot.identities().identity_named(name) for name in sorted(principals) if ":" not in name]
         for identity in filter(None, identities):
             content += f"\nIdentity: {identity.name} ({', '.join(sorted(str(ref) for ref in identity.refs))})"
-        return Message(content=content, channel=command.channel, backend=command.backend)
+        return Message(content=render_text(command, content), channel=command.channel, backend=command.backend)
 
 
 class LogsCommand(AdminCommand):
@@ -183,14 +183,14 @@ class LogsCommand(AdminCommand):
     def execute(self, command: BotCommand) -> Message:
         config = self._bot.config.management
         if command.channel_id not in config.log_channels.get(command.backend, set()) and not self._in_direct_message(command):
-            content = "Use a direct message with the bot or a configured log channel to retrieve logs."
+            content = render_text(command, "Use a direct message with the bot or a configured log channel to retrieve logs.")
         elif not config.log_file:
-            content = "Bot log retrieval is not configured."
+            content = render_text(command, "Bot log retrieval is not configured.")
         else:
             try:
                 lines, filters = self._arguments(command)
             except ValueError as exc:
-                content = f"{exc}Usage: {self.usage()}"
+                content = render_text(command, f"{exc}Usage: {self.usage()}")
             else:
                 try:
                     found, stopped_short = _read_log(config.log_file, lines, filters)
@@ -204,7 +204,7 @@ class LogsCommand(AdminCommand):
                     content = FormattedMessage(content=[CodeBlock(content=tail)]).render_for(command.backend)
                 except OSError:
                     log.exception("Cannot read configured bot log file")
-                    content = "Bot log file is unavailable."
+                    content = render_text(command, "Bot log file is unavailable.")
         return Message(content=content, channel=command.channel, backend=command.backend)
 
     @staticmethod
@@ -243,7 +243,7 @@ class MessagesCommand(AdminCommand):
         return "/messages [list [before-id] [--from <user>] [--to <user>] | edit <id> <text> | delete <id>]"
 
     def execute(self, command: BotCommand) -> Message:
-        content = f"Usage: {self.usage()}"
+        content = render_text(command, f"Usage: {self.usage()}")
         args = command.args or ("list",)
         filters: dict[str, str] = {}
         if args[0] == "list":
@@ -252,12 +252,12 @@ class MessagesCommand(AdminCommand):
                 if "level" in filters:
                     raise ValueError("--level applies to /logs")
             except ValueError as exc:
-                return Message(content=f"{exc}. Usage: {self.usage()}", channel=command.channel, backend=command.backend)
+                return Message(content=render_text(command, f"{exc}. Usage: {self.usage()}"), channel=command.channel, backend=command.backend)
             args = tuple(rest)
         if command.channel_id not in self._bot.config.management.message_channels.get(command.backend, set()) and not self._in_direct_message(
             command
         ):
-            content = "Use a direct message with the bot or a configured message management channel."
+            content = render_text(command, "Use a direct message with the bot or a configured message management channel.")
         elif args[0] == "list" and len(args) <= 2:
             try:
                 records, cursor = self._bot._sent_messages.page(
@@ -287,16 +287,22 @@ class MessagesCommand(AdminCommand):
                 lines.append("Actions: /messages edit <ID> <text> | /messages delete <ID>")
                 content = FormattedMessage(content=[CodeBlock(content="\n".join(lines))]).render_for(command.backend)
             except ValueError as exc:
-                content = str(exc)
+                content = render_text(command, str(exc))
         elif (args[0] == "delete" and len(args) == 2) or (args[0] == "edit" and len(args) >= 3 and " ".join(args[2:]).strip()):
             record = self._bot._sent_messages.get(args[1], command.backend)
             if record is None:
-                return Message(content="Unknown message ID for this backend. Use /messages list.", channel=command.channel, backend=command.backend)
+                return Message(
+                    content=render_text(command, "Unknown message ID for this backend. Use /messages list."),
+                    channel=command.channel,
+                    backend=command.backend,
+                )
             if record.deleted:
-                return Message(content="That message is already marked deleted.", channel=command.channel, backend=command.backend)
+                return Message(
+                    content=render_text(command, "That message is already marked deleted."), channel=command.channel, backend=command.backend
+                )
             connection = self._bot._ensure_backend_connected(command.backend)
             if connection is None:
-                content = "Backend is unavailable."
+                content = render_text(command, "Backend is unavailable.")
             else:
                 backend, loop = connection
                 text = " ".join(args[2:])
@@ -311,12 +317,12 @@ class MessagesCommand(AdminCommand):
                 operation = asyncio.wait_for(self._change(backend, record, args[0], text), timeout=30)
                 try:
                     if loop.is_running():
-                        content = asyncio.run_coroutine_threadsafe(operation, loop).result()
+                        content = render_text(command, asyncio.run_coroutine_threadsafe(operation, loop).result())
                     else:
-                        content = loop.run_until_complete(operation)
+                        content = render_text(command, loop.run_until_complete(operation))
                 except Exception:
                     log.exception("Message action failed backend=%s channel=%s message=%s", command.backend, record.channel_id, record.native_id)
-                    content = "Message action failed. Check bot logs for the backend error."
+                    content = render_text(command, "Message action failed. Check bot logs for the backend error.")
         return Message(content=content, channel=command.channel, backend=command.backend)
 
     async def _change(self, backend: "BackendBase", record: "SentMessage", action: str, text: str) -> str:
@@ -380,7 +386,7 @@ class PermsCommand(ManagementCommand):
         elif len(args) <= 1:
             content = self._list(command, self._bot.resolve_command(args[0]) if args else "")
         else:
-            content = f"Usage: {self.usage()}"
+            content = render_text(command, f"Usage: {self.usage()}")
         return Message(content=content, channel=command.channel, backend=command.backend)
 
     def _principals(self, command: BotCommand) -> set[str]:
@@ -402,9 +408,9 @@ class PermsCommand(ManagementCommand):
         principals = self._principals(command)
         if name:
             if name not in self._bot._commands:
-                return _text(command, f"Unknown command: /{name}")
+                return render_text(command, f"Unknown command: /{name}")
             if not permissions.is_admin(principals, name):
-                return _text(command, f"Only a bot admin or an admin of /{name} can view its permissions.")
+                return render_text(command, f"Only a bot admin or an admin of /{name} can view its permissions.")
             scopes = [name]
         else:
             scopes = [""] if permissions.is_admin(principals) else []
@@ -422,20 +428,20 @@ class PermsCommand(ManagementCommand):
 
     def _change(self, command: BotCommand, args: list[str]) -> str:
         if len(args) < 2 or args[1] not in ("add", "remove"):
-            return f"Usage: {self.usage()}"
+            return render_text(command, f"Usage: {self.usage()}")
         kind, adding, rest = _KINDS[args[0]], args[1] == "add", args[2:]
         scope = self._bot.resolve_command(rest.pop()) if rest and self._bot.resolve_command(rest[-1]) in self._bot._commands else ""
         backend = command.backend
         entries = [self._account_entry(Account(backend=backend, id=user.id)) for user in command.targets if user.id]
         entries += [self._entry(backend, token) for token in rest]
         if not entries:
-            return f"Usage: {self.usage()}"
+            return render_text(command, f"Usage: {self.usage()}")
         permissions = self._bot.permissions()
         if not permissions.is_admin(self._principals(command), scope):
             who = f"a bot admin or an admin of /{scope}" if scope else "a bot admin"
-            return _text(command, f"Only {who} can change these permissions.")
+            return render_text(command, f"Only {who} can change these permissions.")
         if self._bot._state_store is None:
-            return "Permission changes need a configured state store."
+            return render_text(command, "Permission changes need a configured state store.")
 
         stored = self._bot._stored_permissions.model_copy(deep=True)
         target = stored.commands.setdefault(scope, CommandPermissions()) if scope else stored
@@ -461,11 +467,11 @@ class PermsCommand(ManagementCommand):
             lines.append(f"Only allowed users can now use {'/' + scope if scope else 'the bot'}.")
         self._bot.save_permissions(stored)
         log.info("Permissions %s %s %s=%s backend=%s by user=%s", args[0], args[1], scope or "bot", entries, backend, command.source.id)
-        return _text(command, "\n".join(lines))
+        return render_text(command, "\n".join(lines))
 
     def _list_identities(self, command: BotCommand) -> str:
         if not self._bot.permissions().is_admin(self._principals(command)):
-            return "Only a bot admin can view identities."
+            return render_text(command, "Only a bot admin can view identities.")
         lines = []
         for identity in sorted(self._bot.identities().identities, key=lambda identity: identity.name):
             configured = self._bot.config.identities.get(identity.name)
@@ -478,12 +484,12 @@ class PermsCommand(ManagementCommand):
     def _link(self, command: BotCommand, args: list[str]) -> str:
         unlinking = args[0] == "unlink"
         if len(args) < 2 or ":" in args[1] or args[1].endswith("*"):
-            return f"Usage: {self.usage()}"
+            return render_text(command, f"Usage: {self.usage()}")
         name, backend = args[1], command.backend
         if not self._bot.permissions().is_admin(self._principals(command)):
-            return "Only a bot admin can link accounts."
+            return render_text(command, "Only a bot admin can link accounts.")
         if self._bot._state_store is None:
-            return "Linking accounts needs a configured state store."
+            return render_text(command, "Linking accounts needs a configured state store.")
         accounts = [Account(backend=backend, id=user.id) for user in command.targets if user.id]
         emails = []
         for token in args[2:]:
@@ -493,9 +499,9 @@ class PermsCommand(ManagementCommand):
             elif _EMAIL.match(token):
                 emails.append(token)
             else:
-                return _text(command, f"Not an account or an email address: {token}")
+                return render_text(command, f"Not an account or an email address: {token}")
         if not unlinking and not (accounts or emails):
-            return f"Usage: {self.usage()}"
+            return render_text(command, f"Usage: {self.usage()}")
 
         stored = {key: identity.model_copy(deep=True) for key, identity in self._bot._stored_identities.items()}
         configured = self._bot.config.identities.get(name)
@@ -503,7 +509,7 @@ class PermsCommand(ManagementCommand):
         if unlinking:
             identity = stored.get(name)
             if identity is None:
-                return _text(command, f"{name} has no accounts linked through chat." if configured else f"No identity is named {name}.")
+                return render_text(command, f"{name} has no accounts linked through chat." if configured else f"No identity is named {name}.")
             if not (accounts or emails):
                 del stored[name]
                 lines.append(f"Removed everything linked to {name} through chat.")
@@ -544,7 +550,7 @@ class PermsCommand(ManagementCommand):
                 del stored[name]
         self._bot.save_identities(stored)
         log.info("Identity %s %s accounts=%s emails=%s by user=%s", args[0], name, accounts, emails, command.source.id)
-        return _text(command, "\n".join(lines))
+        return render_text(command, "\n".join(lines))
 
 
 class LinkCommand(ManagementCommand):
@@ -589,7 +595,7 @@ class LinkCommand(ManagementCommand):
             content = self._redeem(command, store, account)
         else:
             content = f"Usage: {self.usage()}"
-        return Message(content=_text(command, content), channel=command.channel, backend=command.backend)
+        return Message(content=render_text(command, content), channel=command.channel, backend=command.backend)
 
     def _issue(self, command: BotCommand, store: "StateStore", account: Account) -> str:
         if not self._in_direct_message(command):
@@ -662,15 +668,6 @@ def _show(entry: Entry) -> str:
     if isinstance(entry, LinkedIdentity):
         return entry.name or " + ".join(sorted(str(ref) for ref in entry.refs))
     return str(entry)
-
-
-def _text(command: BotCommand, content: str) -> str:
-    message = FormattedMessage()
-    for index, line in enumerate(content.split("\n")):
-        if index:
-            message.content.append(LineBreak())
-        message.content.append(Text(content=line))
-    return message.render_for(command.backend)
 
 
 class WhoamiCommandModel(BaseCommandModel):
