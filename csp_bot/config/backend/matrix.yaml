@@ -1,6 +1,7 @@
 # @package modules.bot.config
-# Uses an access token and device id from a one-time password login, so a
-# restart reuses the same Matrix device instead of creating a new one.
+# Uses an access token and device id from a one-time password login. The
+# device's encryption keys and the saved session live in store_path, which
+# must be on local disk, so a restart reuses the same device.
 matrix:
   _target_: csp_bot.MatrixConfig
   bot_name: ${bot_name}
@@ -10,3 +11,5 @@ matrix:
     user_id: ${oc.env:MATRIX_USER_ID}
     access_token: ${oc.env:MATRIX_ACCESS_TOKEN}
     device_id: ${oc.env:MATRIX_DEVICE_ID}
+    store_path: ${oc.env:MATRIX_STORE_PATH}
+    recovery_key: ${oc.env:MATRIX_RECOVERY_KEY,""}

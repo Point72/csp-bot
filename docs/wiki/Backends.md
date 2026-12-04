@@ -23,16 +23,16 @@ pip install csp-adapter-slack csp-adapter-telegram
 
 Each backend reads its credentials from environment variables, matching the names used by the built-in `backend` configs.
 
-| Backend        | Environment variables                                                            | `chatom` config field                                |
-| :------------- | :------------------------------------------------------------------------------- | :--------------------------------------------------- |
-| Slack          | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`                                             | `bot_token`, `app_token`                             |
-| Discord        | `DISCORD_TOKEN`                                                                  | `token`                                              |
-| Symphony       | `SYMPHONY_HOST`, `SYMPHONY_BOT_USERNAME`, `SYMPHONY_CERT_PATH`                   | `host`, `bot_username`, `bot_certificate_path`       |
-| Symphony (RSA) | `SYMPHONY_HOST`, `SYMPHONY_BOT_USERNAME`, `SYMPHONY_BOT_PRIVATE_KEY_PATH`        | `host`, `bot_username`, `bot_private_key_path`       |
-| Telegram       | `TELEGRAM_BOT_TOKEN`                                                             | `bot_token`                                          |
-| Zulip          | `ZULIP_SITE`, `ZULIP_EMAIL`, `ZULIP_API_KEY`                                     | `site`, `email`, `api_key`                           |
-| IRC            | `IRC_SERVER`, `IRC_PORT`, `IRC_NICKNAME`, `IRC_PASSWORD`                         | `server`, `port`, `nickname`, `password`             |
-| Matrix         | `MATRIX_HOMESERVER`, `MATRIX_USER_ID`, `MATRIX_ACCESS_TOKEN`, `MATRIX_DEVICE_ID` | `homeserver`, `user_id`, `access_token`, `device_id` |
+| Backend        | Environment variables                                                                                                                 | `chatom` config field                                                              |
+| :------------- | :------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------- |
+| Slack          | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`                                                                                                  | `bot_token`, `app_token`                                                           |
+| Discord        | `DISCORD_TOKEN`                                                                                                                       | `token`                                                                            |
+| Symphony       | `SYMPHONY_HOST`, `SYMPHONY_BOT_USERNAME`, `SYMPHONY_CERT_PATH`                                                                        | `host`, `bot_username`, `bot_certificate_path`                                     |
+| Symphony (RSA) | `SYMPHONY_HOST`, `SYMPHONY_BOT_USERNAME`, `SYMPHONY_BOT_PRIVATE_KEY_PATH`                                                             | `host`, `bot_username`, `bot_private_key_path`                                     |
+| Telegram       | `TELEGRAM_BOT_TOKEN`                                                                                                                  | `bot_token`                                                                        |
+| Zulip          | `ZULIP_SITE`, `ZULIP_EMAIL`, `ZULIP_API_KEY`                                                                                          | `site`, `email`, `api_key`                                                         |
+| IRC            | `IRC_SERVER`, `IRC_PORT`, `IRC_NICKNAME`, `IRC_PASSWORD`                                                                              | `server`, `port`, `nickname`, `password`                                           |
+| Matrix         | `MATRIX_HOMESERVER`, `MATRIX_USER_ID`, `MATRIX_ACCESS_TOKEN`, `MATRIX_DEVICE_ID`, `MATRIX_STORE_PATH`, optional `MATRIX_RECOVERY_KEY` | `homeserver`, `user_id`, `access_token`, `device_id`, `store_path`, `recovery_key` |
 
 Symphony needs a host, a bot username, and either a certificate or an RSA private key.
 Two presets cover both: `backend=symphony` uses certificate authentication with a combined certificate/key `.pem` file on disk (`bot_certificate_path`), and `backend=symphony_rsa` uses an RSA private key (`bot_private_key_path`), which is what `symphony-bdk` configurations and Symphony's developer sandbox use.
