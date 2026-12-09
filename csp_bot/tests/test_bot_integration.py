@@ -9,10 +9,12 @@ These tests cover critical integration points that have caused production bugs:
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from chatom import Channel, ChannelType, Message, User
+from chatom.base import Emoji, ReactionEvent, ReactionEventType
 from chatom.csp import BackendRunner
 from chatom.discord import DiscordChannel
 from pydantic import Field
@@ -1246,6 +1248,49 @@ class TestDirectMessageDetection:
         )
 
         assert bot_with_symphony._is_message_to_bot(msg, "irc") == (False, "", "", [])
+
+
+class TestEventSubscription:
+    """One subscription per backend feeds both messages_in and reactions_in."""
+
+    class EventAdapter:
+        def __init__(self, messages, reactions):
+            self.messages = messages
+            self.reactions = reactions
+            self.calls = []
+
+        def subscribe_events(self, channels=None, skip_own=True, skip_history=True):
+            import csp
+
+            self.calls.append((channels, skip_own, skip_history))
+            return SimpleNamespace(messages=csp.const(self.messages), reactions=csp.const(self.reactions))
+
+    def test_messages_and_reactions_are_merged_and_tagged(self, bot_with_symphony):
+        import csp
+
+        reacted = Message(id="m1", channel=Channel(id="c1"))
+        slack = self.EventAdapter(
+            [Message(id="s1", content="hi")], [ReactionEvent(message=reacted, emoji=Emoji(name="+1"), event_type=ReactionEventType.ADDED)]
+        )
+        zulip = self.EventAdapter(
+            [Message(id="z1", content="hey")],
+            [ReactionEvent(message=reacted, emoji=Emoji(name="tada"), event_type=ReactionEventType.REMOVED, backend="zulip-prod")],
+        )
+        bot_with_symphony._adapters = {"slack": slack, "zulip": zulip}
+        bot_with_symphony._configs = {"slack": MagicMock(channels=["general"]), "zulip": MagicMock(channels=[])}
+
+        @csp.graph
+        def g():
+            events = bot_with_symphony._subscribe_events()
+            csp.add_graph_output("messages", events.messages)
+            csp.add_graph_output("reactions", events.reactions)
+
+        result = csp.run(g, starttime=datetime.now(UTC), endtime=timedelta(seconds=1))
+
+        assert sorted((m.id, m.metadata["backend"]) for _, m in result["messages"]) == [("s1", "slack"), ("z1", "zulip")]
+        assert sorted((r.emoji.name, r.backend) for _, r in result["reactions"]) == [("+1", "slack"), ("tada", "zulip-prod")]
+        assert slack.calls == [(["general"], True, True)]
+        assert zulip.calls == [(None, True, True)]
 
 
 class TestBackendFiltering:

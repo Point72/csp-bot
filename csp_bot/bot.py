@@ -28,7 +28,7 @@ from uuid import uuid4
 
 import csp
 from chatom import Channel, IdentityMapper, LinkedIdentity, Message, User, mention_user_for_backend
-from chatom.base import parse_mentions
+from chatom.base import ReactionEvent, parse_mentions
 from chatom.csp import BackendRunner
 from chatom.format import Code, FormattedMessage, LineBreak, Text
 from croniter import croniter
@@ -319,24 +319,13 @@ class Bot(GatewayModule):
         # Inject backends into AgentCommand subclasses
         self._inject_backends_into_agent_commands()
 
-        # Subscribe to messages from all adapters
-        # chatom provides unified Message type across all backends
-        messages_in = csp.null_ts(Message)
-        for backend, adapter in self._adapters.items():
-            config = self._configs[backend]
-            raw_msgs = adapter.subscribe(
-                channels=config.channels if config.channels else None,
-                skip_own=True,
-                skip_history=True,
-            )
-            # Unroll the list and convert to individual messages
-            unrolled = csp.unroll(raw_msgs)
-            # Tag messages with their backend
-            tagged = self._tag_message_backend(backend, unrolled)
-            messages_in = csp.flatten([messages_in, tagged])
+        # Subscribe to messages and reactions from all adapters
+        events_in = self._subscribe_events()
+        messages_in = events_in.messages
 
-        # Set input channel
+        # Set input channels
         channels.set_channel(GatewayChannels.messages_in, messages_in)
+        channels.set_channel(GatewayChannels.reactions_in, events_in.reactions)
 
         # Process messages to extract commands
         command_outputs = self._process_incoming_messages(messages_in)
@@ -398,6 +387,34 @@ class Bot(GatewayModule):
                         daemon=True,
                     )
                     self._thread.start()
+
+    @csp.graph
+    def _subscribe_events(self) -> csp.Outputs(messages=ts[Message], reactions=ts[ReactionEvent]):
+        """Merge every adapter's messages and reactions, each tagged with its backend.
+
+        chatom provides unified Message and ReactionEvent types across all backends,
+        and one subscription per backend carries both.
+        """
+        messages_in = csp.null_ts(Message)
+        reactions_in = csp.null_ts(ReactionEvent)
+        for backend, adapter in self._adapters.items():
+            config = self._configs[backend]
+            events = adapter.subscribe_events(
+                channels=config.channels if config.channels else None,
+                skip_own=True,
+                skip_history=True,
+            )
+            messages_in = csp.flatten([messages_in, self._tag_message_backend(backend, csp.unroll(events.messages))])
+            reactions_in = csp.flatten([reactions_in, self._tag_reaction_backend(backend, csp.unroll(events.reactions))])
+        return csp.output(messages=messages_in, reactions=reactions_in)
+
+    @csp.node
+    def _tag_reaction_backend(self, backend: str, event: ts[ReactionEvent]) -> ts[ReactionEvent]:
+        """Tag a reaction event with its backend."""
+        if csp.ticked(event):
+            if not event.backend:
+                event.backend = backend
+            return event
 
     @csp.node
     def _tag_message_backend(self, backend: str, msg: ts[Message]) -> ts[Message]:
