@@ -324,6 +324,19 @@ class TestAdminLinking:
         assert bot.identities().identity_for("discord", "7").name == "tim"
         assert bot.identities().identity_for("slack", "U5") is None
 
+    def test_unlink_with_an_email_reports_every_change(self):
+        bot = _bot(store=InMemoryStateStore())
+        _content(bot, _command("perms", ("link", "ann", "slack:U5"), user="boss"))
+        reply = _content(bot, _command("perms", ("unlink", "ann", "slack:U5", "ann@example.com"), user="boss"))
+        assert reply == "Unlinked slack:U5 from ann.\nann@example.com is not ann's email address through chat."
+
+    def test_perms_link_is_audited(self):
+        bot = _bot(store=InMemoryStateStore())
+        _content(bot, _command("perms", ("link", "ann", "discord:7"), user="boss"))
+        bot.audit.flush()
+        entry = bot.audit.entries()[-1]
+        assert (entry.action, entry.ref, entry.detail) == ("identity", "ann", "add discord:7")
+
     def test_identities_listing(self):
         bot = _bot(store=InMemoryStateStore(), identities={"tim": _identity(refs=["discord:7"])})
         _content(bot, _command("perms", ("link", "tim", "slack:U5"), user="boss"))

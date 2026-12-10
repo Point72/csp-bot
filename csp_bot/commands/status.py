@@ -92,7 +92,10 @@ def _backend_state(bot: "Bot", name: str) -> str:
     if connection is None or not getattr(connection[0], "connected", False):
         return "not connected"
     who = bot._bot_handles.get(name) or bot._bot_names.get(name) or ""
-    return f"connected as {who}" if who else "connected"
+    bot_id = bot._bot_user_ids.get(name) or ""
+    if who and bot_id:
+        return f"connected as {who} ({bot_id})"
+    return f"connected as {who or bot_id}" if who or bot_id else "connected"
 
 
 def _duration(elapsed: timedelta) -> str:
