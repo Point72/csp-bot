@@ -1030,6 +1030,9 @@ class Bot(GatewayModule):
                 content = html.unescape(content).strip()
         else:
             content = raw_content
+        # Some platforms put the replied-to message before a reply's text. Leave it
+        # out, as other platforms do; agents get it from the reply context instead.
+        content, _ = msg.split_reply_quote(content)
         metadata = msg.metadata or {}
         channel_id = msg.channel_id or (msg.channel.id if msg.channel else "") or str(metadata.get("channel_id") or "")
 

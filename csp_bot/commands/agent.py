@@ -752,6 +752,9 @@ class AgentCommand(ReplyCommand):
                 "last_bot_response_id": session.bot_response_id if session else None,
                 "channel": {"id": command.channel_id},
             }
+            replied = self._replied_message(command)
+            if replied is not None and replied.content:
+                context["replied_to"] = {"id": replied.id, "author_id": replied.author_id, "text": replied.content}
             prompt += (
                 "\n[Reply context: "
                 + json.dumps(context)
@@ -805,6 +808,18 @@ class AgentCommand(ReplyCommand):
         # Only return a multimodal list if we actually attached an image.
         return parts if len(parts) > 1 else prompt
 
+    def _replied_message(self, command: BotCommand) -> Message | None:
+        """Return the message the command's message replies to, asking the backend if needed."""
+        message = command.message
+        backend = self._backends.get(command.backend)
+        if message is None or backend is None:
+            return message.reply_to if message else None
+        try:
+            return self._run_on_loop(backend.fetch_replied_message(message), self._backend_loops.get(command.backend))
+        except Exception:
+            log.exception("Failed to fetch the message %s replies to", message.id)
+            return message.reply_to
+
     @staticmethod
     def _download_on_loop(
         backend: BackendBase,
@@ -812,16 +827,20 @@ class AgentCommand(ReplyCommand):
         message: Message | None,
         loop: asyncio.AbstractEventLoop | None,
     ) -> bytes:
-        """Download an attachment on the backend's own event loop.
+        """Download an attachment on the backend's own event loop."""
+        return AgentCommand._run_on_loop(backend.download_attachment(attachment, message=message), loop)
+
+    @staticmethod
+    def _run_on_loop(coro: Any, loop: asyncio.AbstractEventLoop | None) -> Any:
+        """Run a backend coroutine on the backend's own event loop.
 
         The backend's HTTP client (e.g. Symphony's aiohttp session) is bound to
-        the loop it was connected on, so the download must run there. That loop
+        the loop it was connected on, so the call must run there. That loop
         is usually idle rather than running, so drive it with
         ``run_until_complete``; only a running loop needs a threadsafe submit.
         Running the coroutine on a fresh loop raises aiohttp's "Timeout context
         manager should be used inside a task".
         """
-        coro = backend.download_attachment(attachment, message=message)
         if loop is not None:
             if loop.is_running():
                 return asyncio.run_coroutine_threadsafe(coro, loop).result()

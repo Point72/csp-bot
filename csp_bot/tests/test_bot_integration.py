@@ -8,15 +8,18 @@ These tests cover critical integration points that have caused production bugs:
 """
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from chatom import Channel, ChannelType, Message, User
-from chatom.base import Emoji, ReactionEvent, ReactionEventType
+from chatom.base import Emoji, MessageReference, ReactionEvent, ReactionEventType
 from chatom.csp import BackendRunner
 from chatom.discord import DiscordChannel
+from chatom.symphony import SymphonyMessage
+from chatom.zulip import ZulipMessage
 from pydantic import Field
 
 from csp_bot import Bot, BotCommand, BotConfig, BotMessage
@@ -1245,6 +1248,108 @@ class TestDirectMessageDetection:
         )
 
         assert bot_with_symphony._is_message_to_bot(msg, "irc") == (False, "", "", [])
+
+
+class TestSymphonyReplies:
+    """A Symphony reply starts with the quoted message, before what the user wrote."""
+
+    BOT_ID = "75179107556585"
+    MENTION = json.dumps(
+        {"mention1": {"type": "com.symphony.user.mention", "version": "1.0", "id": [{"type": "com.symphony.user.userId", "value": BOT_ID}]}}
+    )
+
+    @staticmethod
+    def _reply(quoted: str, reply: str, header: str = "In reply to:") -> str:
+        # Starts as logged by the dev bot on 2026-12-09; the rest follows the text it extracted.
+        return (
+            f'<div data-format="PresentationML" data-version="2.0"><b>{header}</b><b>CCRT Bot Dev 09/12/26 @ 13:20</b>'
+            f"<i>{quoted}</i><b>———————————</b>{reply}</div>"
+        )
+
+    @pytest.fixture
+    def bot(self, bot_with_symphony):
+        bot_with_symphony._configs["symphony"] = MagicMock(bot_name="CCRT Bot Dev")
+        bot_with_symphony._bot_user_ids["symphony"] = self.BOT_ID
+        bot_with_symphony._bot_names["symphony"] = "CCRT Bot Dev"
+
+        class AskCmd(ReplyToOtherCommand):
+            def command(self):
+                return "ask"
+
+            def name(self):
+                return "Ask"
+
+            def help(self):
+                return "Ask"
+
+            def execute(self, command):
+                return None
+
+        bot_with_symphony._commands["ask"] = AskCmd()
+        bot_with_symphony._commands["help"] = HelpCommand()
+        return bot_with_symphony
+
+    def _message(self, content: str, data: str = "") -> SymphonyMessage:
+        # chatom sets the reference from the reply's parent_message_id.
+        return SymphonyMessage(
+            id="m1", content=content, data=data, author=User(id="U1"), channel=Channel(id="room1"), reference=MessageReference(message_id="m0")
+        )
+
+    def test_fixture_matches_the_logged_text(self):
+        content = self._reply("i don't want to do this anymore :-(", '<span class="entity" data-entity-id="mention1">@CCRT Bot Dev</span> /ask hey')
+        assert self._message(content)._parse_symphony_content(content) == (
+            "In reply to:CCRT Bot Dev 09/12/26 @ 13:20i don't want to do this anymore :-(———————————@CCRT Bot Dev /ask hey"
+        )
+
+    def test_command_after_the_quote_runs(self, bot):
+        content = self._reply(
+            "i don't want to do this anymore :-(", '<span class="entity" data-entity-id="mention1">@CCRT Bot Dev</span> /ask write a poem'
+        )
+        msg = self._message(content, self.MENTION)
+
+        accepted, channel_id, text, mentions = bot._is_message_to_bot(msg, "symphony")
+        result = bot._extract_commands(msg, "symphony", channel_id, text, mentions)
+
+        assert accepted
+        assert text == "@CCRT Bot Dev /ask write a poem"
+        assert result.command == "ask" and result.args == ("write", "a", "poem")
+
+    def test_reply_header_in_another_language(self, bot):
+        content = self._reply("bonjour", '<span class="entity" data-entity-id="mention1">@CCRT Bot Dev</span> /ask hi', header="En réponse à :")
+        msg = self._message(content, self.MENTION)
+
+        _, channel_id, text, mentions = bot._is_message_to_bot(msg, "symphony")
+
+        assert bot._extract_commands(msg, "symphony", channel_id, text, mentions).command == "ask"
+
+    def test_zulip_quote_and_reply_runs_the_command(self, bot):
+        bot._configs["zulip"] = MagicMock(bot_name="Chatom Bot")
+        bot._bot_user_ids["zulip"] = "1"
+        bot._bot_names["zulip"] = "Chatom Bot"
+        content = "@_**Iago|5** [said](https://zulip.example.com/#narrow/channel/7-Denmark/topic/Castle/near/40):\n```quote\nFirst\n```\n@**Chatom Bot|1** /ask why"
+        msg = ZulipMessage(id="41", content=content, author=User(id="5"), channel=Channel(id="7"), mentions=[User(id="1")])
+
+        accepted, channel_id, text, mentions = bot._is_message_to_bot(msg, "zulip")
+        result = bot._extract_commands(msg, "zulip", channel_id, text, mentions)
+
+        assert accepted and text == "@**Chatom Bot|1** /ask why"
+        assert result.command == "ask" and result.args == ("why",)
+
+    def test_reply_to_a_reply_keeps_only_the_new_text(self, bot):
+        nested = "In reply to:Someone 09/12/26 @ 13:00earlier———————————@CCRT Bot Dev /ask old"
+        content = self._reply(nested, '<span class="entity" data-entity-id="mention1">@CCRT Bot Dev</span> /ask new')
+
+        _, _, text, _ = bot._is_message_to_bot(self._message(content, self.MENTION), "symphony")
+
+        assert text == "@CCRT Bot Dev /ask new"
+
+    def test_a_bot_mention_only_in_the_quote_is_not_addressed_to_the_bot(self, bot):
+        content = self._reply("@CCRT Bot Dev /ask something", "thanks, that worked")
+
+        accepted, _, text, _ = bot._is_message_to_bot(self._message(content), "symphony")
+
+        assert not accepted
+        assert text == "thanks, that worked"
 
 
 class TestEventSubscription:
