@@ -56,3 +56,36 @@ modules:
   mount_api_key_middleware:
     api_key: ${oc.env:CSP_BOT_API_KEY}
 ```
+
+## Receiving reactions
+
+The bot publishes each emoji reaction added to or removed from a message on the
+`reactions_in` channel, as a chatom `ReactionEvent` with `backend` set. Its own
+reactions are left out. Slack, Discord, Telegram, Zulip, and Matrix report
+reactions; Symphony and IRC do not. Some platforms need setup first, such as
+Slack's `reaction_added` and `reaction_removed` events: see chatom's
+"Receive reactions" guide.
+
+Another module reads the channel like any other:
+
+```python
+import csp
+from chatom.base import ReactionEvent
+from csp import ts
+
+from csp_bot.gateway import GatewayChannels, GatewayModule
+
+
+@csp.node
+def log_reaction(event: ts[ReactionEvent]):
+    if csp.ticked(event):
+        print(event.backend, event.user_id, event.event_type.value, event.emoji, event.message_id)
+
+
+class ReactionLogger(GatewayModule):
+    def connect(self, channels: GatewayChannels) -> None:
+        log_reaction(channels.get_channel(GatewayChannels.reactions_in))
+```
+
+An event's `message` carries the message ID and channel, not its content. Like
+`messages_in`, the channel is not served over REST.

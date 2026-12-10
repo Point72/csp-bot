@@ -8,6 +8,7 @@ from logging import getLogger
 from typing import Any
 
 from chatom import Message
+from chatom.base import ReactionEvent
 from csp import ts
 from csp_gateway import Controls
 from csp_gateway.server import (
@@ -44,6 +45,9 @@ class GatewayChannels(GatewayChannelsBase):
 
     messages_in: ts[Message] = None
     """Incoming messages from all backends."""
+
+    reactions_in: ts[ReactionEvent] = None
+    """Emoji reactions added or removed on messages, from backends that report them."""
 
     messages_out: ts[Message] = None
     """Outgoing messages to backends."""
