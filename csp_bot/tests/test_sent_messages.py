@@ -81,3 +81,21 @@ def test_posted_callback_uses_actual_id_and_falls_back_to_original_room():
     assert record.channel_name == "General" and record.preview == "text"
     bot._record_sent_message("slack", original, Message())
     assert len(bot._sent_messages.page("slack")[0]) == 1
+
+
+def test_page_keeps_a_time_window_and_limit():
+    store = SentMessageStore()
+    start = datetime(2026, 12, 9, 12, tzinfo=UTC)
+    with patch("csp_bot.sent_messages.datetime") as clock:
+        for hour in range(6):
+            clock.now.return_value = start + timedelta(hours=hour)
+            _record(store, hour)
+
+    window, cursor = store.page("slack", since=start + timedelta(hours=1), until=start + timedelta(hours=4))
+    assert [item.native_id for item in window] == ["3", "2", "1"]
+    assert cursor == ""
+
+    last, cursor = store.page("slack", limit=2)
+    assert [item.native_id for item in last] == ["5", "4"]
+    rest, _ = store.page("slack", cursor, limit=2)
+    assert [item.native_id for item in rest] == ["3", "2"]

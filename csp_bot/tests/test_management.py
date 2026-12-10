@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -185,6 +186,59 @@ def test_messages_list_includes_room_native_and_catalog_ids(bot, backend):
 def test_messages_require_private_management_destination(bot, backend):
     assert "configured message management channel" in _content(bot, _command("messages", channel="public"))
     assert "original" not in _content(bot, _command("messages", channel="public"))
+
+
+@pytest.fixture
+def hourly(bot):
+    """Six catalogued messages, one an hour, ending two hours before now."""
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=7)
+    room = Channel(id="room", name="general")
+    with patch("csp_bot.sent_messages.datetime") as clock:
+        for hour in range(6):
+            clock.now.return_value = start + timedelta(hours=hour)
+            bot._record_sent_message(
+                "slack", Message(channel=room, content=f"hour {hour}"), Message(id=f"m{hour}", channel=room, content=f"hour {hour}")
+            )
+    return start
+
+
+def test_messages_list_last_n(bot, hourly):
+    content = _content(bot, _command("messages", ("list", "--last", "2")))
+
+    assert "hour 5" in content and "hour 4" in content and "hour 3" not in content
+    assert "--last 2" in content.split("Next:")[1]
+
+
+def test_messages_list_since_a_duration_ago(bot, hourly):
+    content = _content(bot, _command("messages", ("list", "--since", "4.5h", "--last", "10")))
+
+    assert [f"hour {n}" in content for n in range(6)] == [False, False, False, True, True, True]
+
+
+def test_messages_list_between_iso_times_pages_the_same_window(bot, hourly):
+    since, until = (hourly + timedelta(hours=1)).isoformat(), (hourly + timedelta(hours=5)).replace(tzinfo=None).isoformat()
+
+    first = _content(bot, _command("messages", ("list", "--since", since, "--until", until, "--last", "2")))
+    assert "hour 4" in first and "hour 3" in first and "hour 5" not in first
+    next_args = tuple(first.split("Next: /messages list ")[1].split("\n")[0].split())
+    second = _content(bot, _command("messages", ("list", *next_args)))
+
+    assert "hour 2" in second and "hour 1" in second and "hour 0" not in second and "hour 3" not in second
+    assert f"since {(hourly + timedelta(hours=1)).isoformat()}" in second
+
+
+@pytest.mark.parametrize(
+    "args,error",
+    [
+        (("--last", "0"), "--last takes a number from 1 to 50"),
+        (("--last", "51"), "--last takes a number from 1 to 50"),
+        (("--since", "yesterday"), "--since takes a duration"),
+        (("--until",), "--until takes a value"),
+        (("--since", "1h", "--until", "2h"), "--since must be earlier than --until"),
+    ],
+)
+def test_messages_list_rejects_bad_windows(bot, args, error):
+    assert error in _content(bot, _command("messages", ("list", *args)))
 
 
 def test_messages_reject_unknown_cursor(bot):
