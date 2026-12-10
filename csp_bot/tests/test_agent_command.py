@@ -85,6 +85,29 @@ class TestSetBackends:
         prompt = cmd._build_model_prompt(bot_command, "delete that")
         assert "accidental-bot-response" in prompt and "delete_message" in prompt
 
+    def test_reply_prompt_includes_the_replied_to_text(self, cmd, bot_command, monkeypatch):
+        monkeypatch.setattr(AgentCommand, "_backends", {})
+        bot_command.message.reply_to = Message(id="orig", content="the original question", author=User(id="U9"))
+
+        prompt = cmd._build_model_prompt(bot_command, "answer it")
+
+        assert '"replied_to": {"id": "orig", "author_id": "U9", "text": "the original question"}' in prompt
+
+    def test_reply_prompt_asks_the_backend_for_a_thread_root(self, cmd, bot_command, monkeypatch):
+        from chatom.base import Thread
+
+        class ThreadBackend:
+            async def fetch_replied_message(self, message):
+                return Message(id=message.thread_id, content="thread root text", author=User(id="U7"))
+
+        monkeypatch.setattr(AgentCommand, "_backends", {"slack": ThreadBackend()})
+        monkeypatch.setattr(AgentCommand, "_backend_loops", {})
+        bot_command.message.thread = Thread(id="1.0")
+
+        prompt = cmd._build_model_prompt(bot_command, "summarize the thread")
+
+        assert '"replied_to": {"id": "1.0", "author_id": "U7", "text": "thread root text"}' in prompt
+
     def test_reply_index_retains_older_responses_and_thread_root(self):
         sessions = SessionStore(ttl_seconds=60)
         session = AgentSession(user_id="U1", channel_id="C1", backend="slack", command_name="ask")
