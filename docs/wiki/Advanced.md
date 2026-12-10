@@ -89,3 +89,31 @@ class ReactionLogger(GatewayModule):
 
 An event's `message` carries the message ID and channel, not its content. Like
 `messages_in`, the channel is not served over REST.
+
+## Restarting after a lost session
+
+A backend session can stop working while its connection stays up. Symphony's
+agent, for example, can start rejecting every message with a mention with
+`Failed to lookup user` until the bot signs in again. chatom signs in again and
+retries the send once. If that does not help, the send fails with
+`BackendSessionError`, and the bot exits with status 75 so it starts again with
+a new session.
+
+Run the bot under a supervisor that restarts it on a non-zero exit. With
+supervisord:
+
+```ini
+[program:csp_bot]
+autorestart=unexpected
+exitcodes=0
+```
+
+To keep the bot running instead, so that sends on the lost session keep failing,
+turn it off:
+
+```yaml
+modules:
+  bot:
+    config:
+      exit_on_lost_session: false
+```
