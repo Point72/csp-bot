@@ -814,20 +814,17 @@ class TestExtractCommands:
 
         mentions = [User(id="target456", name="User")]
 
-        # Note: _resolve_channel will fail without proper mock setup,
-        # but the command parsing should still work
-        result = bot_with_symphony._extract_commands(
-            msg=msg,
-            backend="symphony",
-            channel_id="original_channel",
-            text="/test @User /room TKP",
-            mentions=mentions,
-        )
+        with patch.object(Bot, "_resolve_channel", return_value=Channel(id="tkp-stream", name="TKP")):
+            result = bot_with_symphony._extract_commands(
+                msg=msg,
+                backend="symphony",
+                channel_id="original_channel",
+                text="/test @User /room TKP",
+                mentions=mentions,
+            )
 
-        # If channel resolution fails, target_channel falls back to original
-        # The important thing is the command was parsed
-        if result:
-            assert result.command == "test"
+        assert result.command == "test"
+        assert result.channel_id == "tkp-stream"
 
     @pytest.mark.parametrize(
         "text,backend,bot_id",
@@ -1291,6 +1288,51 @@ class TestEventSubscription:
         assert sorted((r.emoji.name, r.backend) for _, r in result["reactions"]) == [("+1", "slack"), ("tada", "zulip-prod")]
         assert slack.calls == [(["general"], True, True)]
         assert zulip.calls == [(None, True, True)]
+
+
+class TestRoomTargets:
+    """A /room target must name a room the bot can find."""
+
+    @pytest.fixture
+    def bot(self, bot_with_symphony):
+        bot_with_symphony._configs["symphony"] = MagicMock(bot_name="TestBot")
+        bot_with_symphony._bot_user_ids["symphony"] = "BOT1"
+        bot_with_symphony._bot_names["symphony"] = "TestBot"
+
+        class SlapCmd(ReplyToOtherCommand):
+            def command(self):
+                return "slap"
+
+            def name(self):
+                return "Slap"
+
+            def help(self):
+                return "Slap"
+
+            def execute(self, command):
+                return None
+
+        bot_with_symphony._commands["slap"] = SlapCmd()
+        return bot_with_symphony
+
+    def _extract(self, bot, text):
+        msg = Message(id="m1", content=text, author=User(id="U1"), channel=Channel(id="here"))
+        return bot._extract_commands(msg, "symphony", "here", text, [])
+
+    def test_an_unknown_room_is_reported_where_the_command_was_run(self, bot):
+        with patch.object(Bot, "_resolve_channel", return_value=None) as resolve:
+            reply = self._extract(bot, '/slap /room "CCRT"')
+
+        resolve.assert_called_once_with("CCRT", "symphony")
+        assert isinstance(reply, Message) and not isinstance(reply, BotCommand)
+        assert reply.channel_id == "here"
+        assert "Cannot find a room named" in reply.content and "CCRT" in reply.content
+
+    def test_a_found_room_is_the_target(self, bot):
+        with patch.object(Bot, "_resolve_channel", return_value=Channel(id="ccrt-stream", name="CCRT")):
+            command = self._extract(bot, '/slap /room "CCRT"')
+
+        assert (command.command, command.channel_id, command.channel_name) == ("slap", "ccrt-stream", "CCRT")
 
 
 class TestBackendFiltering:
