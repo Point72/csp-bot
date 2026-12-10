@@ -3,6 +3,7 @@
 import asyncio
 import re
 import secrets
+from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -33,6 +34,8 @@ _LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40, "critical": 50}
 # The level in a log line such as "[...][thread][logger][INFO]: text", possibly wrapped in color codes.
 _LOG_LEVEL = re.compile(r"\]\[(?:\x1b\[[0-9;]*m)?(DEBUG|INFO|WARNING|ERROR|CRITICAL)(?:\x1b\[[0-9;]*m)?\]")
 _LOG_WINDOW = 65_536
+_AGO = re.compile(r"([0-9]+(?:\.[0-9]+)?)(s|m|h|d)")
+_MAX_LISTED = 50
 _FILTERED_LOG_WINDOW = 4 * 1024 * 1024
 
 
@@ -70,6 +73,49 @@ def _take_filters(command: BotCommand, args: list[str]) -> tuple[dict[str, str],
         else:
             raise ValueError(f"--{key} takes a tagged user or a user ID")
     return filters, rest
+
+
+def _parse_time(flag: str, value: str, now: datetime) -> datetime:
+    """Read a time as a duration before ``now``, such as 2h, or an ISO 8601 date or time, in UTC unless it has an offset."""
+    match = _AGO.fullmatch(value)
+    if match:
+        return now - timedelta(seconds=float(match[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]])
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{flag} takes a duration such as 2h or 1d, or a date or time such as 2026-12-09T13:00") from None
+    return when.replace(tzinfo=UTC) if when.tzinfo is None else when
+
+
+def _take_window(args: list[str], now: datetime) -> tuple[datetime | None, datetime | None, int, list[str]]:
+    """Split ``--since``, ``--until``, and ``--last`` off the arguments.
+
+    Raises:
+        ValueError: For an option without a usable value.
+    """
+    since = until = None
+    last = 5
+    rest: list[str] = []
+    remaining = list(args)
+    while remaining:
+        token = remaining.pop(0)
+        if token not in ("--since", "--until", "--last"):
+            rest.append(token)
+            continue
+        if not remaining:
+            raise ValueError(f"{token} takes a value")
+        value = remaining.pop(0)
+        if token == "--last":
+            if not value.isdigit() or not 1 <= int(value) <= _MAX_LISTED:
+                raise ValueError(f"--last takes a number from 1 to {_MAX_LISTED}")
+            last = int(value)
+        elif token == "--since":
+            since = _parse_time(token, value, now)
+        else:
+            until = _parse_time(token, value, now)
+    if since is not None and until is not None and since >= until:
+        raise ValueError("--since must be earlier than --until")
+    return since, until, last, rest
 
 
 def _read_log(path: str, lines: int, filters: dict[str, str]) -> tuple[list[str], bool]:
@@ -236,21 +282,29 @@ class MessagesCommand(AdminCommand):
     def help(self) -> str:
         return (
             "Browse recent bot messages across rooms, then edit or delete by catalog ID. "
-            "--from keeps replies to commands that user ran, and --to keeps replies that mentioned them. Admin only."
+            "--from keeps replies to commands that user ran, and --to keeps replies that mentioned them. "
+            "--since and --until keep messages in a time window, given as a duration ago such as 2h or an ISO date or time in UTC. "
+            f"--last shows that many messages, up to {_MAX_LISTED}, instead of 5. Admin only."
         )
 
     def usage(self) -> str:
-        return "/messages [list [before-id] [--from <user>] [--to <user>] | edit <id> <text> | delete <id>]"
+        return (
+            "/messages [list [before-id] [--from <user>] [--to <user>] [--since <time>] [--until <time>] [--last <n>] "
+            "| edit <id> <text> | delete <id>]"
+        )
 
     def execute(self, command: BotCommand) -> Message:
         content = render_text(command, f"Usage: {self.usage()}")
         args = command.args or ("list",)
         filters: dict[str, str] = {}
+        since = until = None
+        last = 5
         if args[0] == "list":
             try:
                 filters, rest = _take_filters(command, list(args))
                 if "level" in filters:
                     raise ValueError("--level applies to /logs")
+                since, until, last, rest = _take_window(rest, datetime.now(UTC))
             except ValueError as exc:
                 return Message(content=render_text(command, f"{exc}. Usage: {self.usage()}"), channel=command.channel, backend=command.backend)
             args = tuple(rest)
@@ -261,9 +315,20 @@ class MessagesCommand(AdminCommand):
         elif args[0] == "list" and len(args) <= 2:
             try:
                 records, cursor = self._bot._sent_messages.page(
-                    command.backend, args[1] if len(args) == 2 else "", sender=filters.get("from", ""), recipient=filters.get("to", "")
+                    command.backend,
+                    args[1] if len(args) == 2 else "",
+                    sender=filters.get("from", ""),
+                    recipient=filters.get("to", ""),
+                    since=since,
+                    until=until,
+                    limit=last,
                 )
-                lines = [f"Recent bot messages ({command.backend}), newest first:"]
+                # Repeat a relative window as absolute times, so later pages cover the same span.
+                window = [f"--{key} {value}" for key, value in filters.items()]
+                window += [f"--{name} {value.isoformat(timespec='seconds')}" for name, value in (("since", since), ("until", until)) if value]
+                window += [f"--last {last}"] if last != 5 else []
+                span = " ".join(f"{name} {value.isoformat(timespec='seconds')}" for name, value in (("since", since), ("until", until)) if value)
+                lines = [f"Recent bot messages ({command.backend}){', ' + span if span else ''}, newest first:"]
                 for record in records:
                     room = f"{record.channel_name} ({record.channel_id})" if record.channel_name else record.channel_id
                     status = "deleted" if record.deleted else "sent"
@@ -283,7 +348,7 @@ class MessagesCommand(AdminCommand):
                 if not records:
                     lines.append("No recorded messages on this page.")
                 if cursor:
-                    lines.append(" ".join(["Next: /messages list", cursor, *(f"--{key} {value}" for key, value in filters.items())]))
+                    lines.append(" ".join(["Next: /messages list", cursor, *window]))
                 lines.append("Actions: /messages edit <ID> <text> | /messages delete <ID>")
                 content = FormattedMessage(content=[CodeBlock(content="\n".join(lines))]).render_for(command.backend)
             except ValueError as exc:

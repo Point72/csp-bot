@@ -123,6 +123,8 @@ The default configuration includes `/whoami`, `/logs`, `/messages`, `/perms`, an
 - `--level <level>` (`/logs` only): keep entries at `debug`, `info`, `warning`, `error`, or `critical` and above. Traceback lines stay with the entry they follow.
 - `--from <user>`: on `/logs`, keep entries that mention the user's ID; on `/messages`, keep replies to commands the user ran.
 - `--to <user>`: on `/logs`, the same as `--from`; on `/messages`, keep replies to commands that mentioned the user.
+- `--since <time>` and `--until <time>` (`/messages` only): keep messages posted at or after `--since` and before `--until`. A time is a duration before now, such as `30m`, `2h`, or `1d`, or an ISO 8601 date or time such as `2026-12-09` or `2026-12-09T13:00`, in UTC unless it has an offset. The `Next:` line repeats the window as fixed times, so later pages cover the same span.
+- `--last <n>` (`/messages` only): show the newest `n` matching messages, from 1 to 50, instead of five per page.
 
 Give a user by tagging them or by their user ID. A tag that does not match a user, such as a Telegram `@username` the bot has not seen, is reported as an error. The message catalog records who ran a command and whom it mentioned only for replies to commands, and only from csp-bot 2.1 on, so other messages match neither user option.
 

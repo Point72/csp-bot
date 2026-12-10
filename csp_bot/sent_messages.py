@@ -68,26 +68,41 @@ class SentMessageStore:
         record = self._store.get(self.namespace, message_id)
         return record if isinstance(record, SentMessage) and record.backend == backend else None
 
-    def page(self, backend: str, before: str = "", *, sender: str = "", recipient: str = "") -> tuple[list[SentMessage], str]:
-        """Return up to five records, newest first, and the cursor for the next page.
+    def page(
+        self,
+        backend: str,
+        before: str = "",
+        *,
+        sender: str = "",
+        recipient: str = "",
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 5,
+    ) -> tuple[list[SentMessage], str]:
+        """Return up to ``limit`` records, newest first, and the cursor for the next page.
 
         ``sender`` and ``recipient`` keep records whose command was run by, or
         mentioned, that user ID. Records written before these fields existed
-        match neither.
+        match neither. ``since`` and ``until`` keep records posted at or after
+        ``since`` and before ``until``.
         """
         records = [item.value for item in self._store.records(self.namespace) if item.value.backend == backend]
         if sender:
             records = [item for item in records if getattr(item, "requested_by", "") == sender]
         if recipient:
             records = [item for item in records if recipient in getattr(item, "recipients", ())]
+        if since is not None:
+            records = [item for item in records if item.posted_at >= since]
+        if until is not None:
+            records = [item for item in records if item.posted_at < until]
         records.sort(key=lambda item: (item.posted_at, item.id), reverse=True)
         if before:
             cursor = self.get(before, backend)
             if cursor is None:
                 raise ValueError("Unknown or expired page cursor. Start again with /messages list.")
             records = [item for item in records if (item.posted_at, item.id) < (cursor.posted_at, cursor.id)]
-        page = records[:5]
-        return page, page[-1].id if len(records) > 5 else ""
+        page = records[:limit]
+        return page, page[-1].id if len(records) > limit else ""
 
     def update(self, record: SentMessage, *, content: str | None = None, native_id: str = "", deleted: bool = False) -> None:
         updated = replace(
