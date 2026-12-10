@@ -1113,3 +1113,24 @@ class TestPromptPrefix:
 
         prefix = CustomRoot()._prompt_prefix(bot_command)
         assert "dynamic:slack" in prefix
+
+
+def test_bot_state_store_backs_agent_sessions(tmp_path, monkeypatch):
+    from csp_bot import Bot, BotConfig
+    from csp_bot.persistence import FsspecStateStore
+
+    monkeypatch.setattr(AgentCommand, "_sessions", SessionStore(ttl_seconds=60.0))
+    url = str(tmp_path / "state")
+    Bot(config=BotConfig(state_store=FsspecStateStore(url)))
+    session = AgentSession(user_id="U123", channel_id="C456", backend="slack", command_name="ask")
+    AgentCommand._sessions.put(session.store_key, session)
+    AgentCommand._sessions.update_response_id(session.store_key, "reply-1")
+
+    # A restarted process starts from fresh in-memory sessions, then resumes from the same storage.
+    monkeypatch.setattr(AgentCommand, "_sessions", SessionStore(ttl_seconds=60.0))
+    reopened = Bot(config=BotConfig(state_store=FsspecStateStore(url)))
+
+    resumed = AgentCommand._sessions.get_by_response_id("reply-1", user_id="U123", channel_id="C456", backend="slack")
+    assert resumed is not None and resumed.command_name == "ask"
+    assert AgentCommand._sessions.store is reopened._state_store
+    assert AgentCommand._sessions._ttl == 60.0
