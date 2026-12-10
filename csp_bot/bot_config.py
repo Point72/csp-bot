@@ -196,6 +196,15 @@ class BotConfig(BaseModel):
         description="Minimum seconds between message outputs.",
     )
 
+    exit_on_lost_session: bool = Field(
+        default=True,
+        description=(
+            "Exit with status 75 when a backend's session stops working and signing in again does not "
+            "restore it, so a process supervisor starts the bot with a new session. The supervisor must "
+            "restart the bot on a non-zero exit; without one, the bot stays down."
+        ),
+    )
+
     allow_send_messages: bool = Field(
         default=False,
         description=(

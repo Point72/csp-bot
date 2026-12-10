@@ -13,6 +13,8 @@ Key features enabled by chatom:
 import asyncio
 import html
 import importlib.metadata as importlib_metadata
+import logging
+import os
 import re
 import threading
 import time
@@ -27,7 +29,7 @@ from typing import Any, ClassVar, cast
 from uuid import uuid4
 
 import csp
-from chatom import Channel, IdentityMapper, LinkedIdentity, Message, User, mention_user_for_backend
+from chatom import BackendSessionError, Channel, IdentityMapper, LinkedIdentity, Message, User, mention_user_for_backend
 from chatom.base import ReactionEvent, parse_mentions
 from chatom.csp import BackendRunner
 from chatom.format import Code, FormattedMessage, LineBreak, Text
@@ -74,6 +76,9 @@ from .structs import (
 log = getLogger(__name__)
 
 __all__ = ("Bot",)
+
+# EX_TEMPFAIL from sysexits.h: a temporary failure that a restart can clear.
+_LOST_SESSION_EXIT = 75
 
 
 class Bot(GatewayModule):
@@ -369,8 +374,7 @@ class Bot(GatewayModule):
         outbound = channels.get_channel(GatewayChannels.messages_out)
         for backend, adapter in self._adapters.items():
             backend_messages = self._filter_messages_for_backend(backend, outbound)
-            if hasattr(adapter, "set_message_callback"):
-                adapter.set_message_callback(partial(self._record_sent_message, backend))
+            self._observe_sends(backend, adapter)
             adapter.publish(backend_messages)
 
         # Set up presence updates for Symphony
@@ -421,6 +425,26 @@ class Bot(GatewayModule):
             if not event.backend:
                 event.backend = backend
             return event
+
+    def _observe_sends(self, backend: str, adapter: Any) -> None:
+        """Record successful sends, and exit on a lost session, for adapters that report them."""
+        if hasattr(adapter, "set_message_callback"):
+            adapter.set_message_callback(partial(self._record_sent_message, backend))
+        if hasattr(adapter, "set_error_callback"):
+            adapter.set_error_callback(partial(self._on_send_error, backend))
+
+    def _on_send_error(self, backend: str, message: Message, error: Exception) -> None:
+        """Exit when a backend's session is lost, so the supervisor starts the bot with a new one.
+
+        A lost session fails every later send the same way, and only a new process
+        recovers it. The exit skips graceful shutdown, which exits with status 0;
+        a supervisor treats that as a deliberate stop and does not restart the bot.
+        """
+        if not isinstance(error, BackendSessionError) or not self.config.exit_on_lost_session:
+            return
+        log.critical("Exiting with status %d: the %s session is lost: %s", _LOST_SESSION_EXIT, backend, error)
+        logging.shutdown()
+        os._exit(_LOST_SESSION_EXIT)
 
     @csp.node
     def _tag_message_backend(self, backend: str, msg: ts[Message]) -> ts[Message]:
