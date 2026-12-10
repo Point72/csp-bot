@@ -144,6 +144,12 @@ class Bot(GatewayModule):
         self._state_store = state_store
         self.set_schedule_store(ScheduleStore(state_store))
         self._sent_messages = SentMessageStore(state_store)
+        try:
+            from csp_bot.commands.agent import AgentCommand
+        except ImportError:
+            pass  # pydantic-ai / chatom[agent] not installed
+        else:
+            AgentCommand.set_session_store(state_store, ttl_seconds=AgentCommand._sessions._ttl)
         stored = state_store.get(self._PERMISSIONS_NAMESPACE, self._PERMISSIONS_KEY)
         self._stored_permissions = Permissions.model_validate(stored) if stored else Permissions()
         stored = state_store.get(self._PERMISSIONS_NAMESPACE, self._IDENTITIES_KEY) or {}
