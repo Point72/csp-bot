@@ -1281,9 +1281,9 @@ class Bot(GatewayModule):
                     target_channel = resolved_channel.id
                     target_channel_name = resolved_channel.name or target_channel
                 else:
+                    # _resolve_channel also tries the value as an ID, so it names no room the bot can use.
                     log.warning(f"Could not resolve channel: {target_channel}")
-                    # Keep the original value - it might already be an ID
-                    target_channel_name = target_channel
+                    return self._unknown_room_reply(backend, channel_id, target_channel)
 
             # Use original channel if not specified
             if not target_channel:
@@ -1520,6 +1520,17 @@ class Bot(GatewayModule):
         if not self.config.reply_to_unknown_commands:
             return None
         reply = FormattedMessage(content=[Text(content="Unrecognized command - call "), Code(content="/help"), Text(content=" to see commands")])
+        return self._create_response_message(content=reply.render_for(backend), channel_id=channel_id, backend=backend)
+
+    def _unknown_room_reply(self, backend: str, channel_id: str, room: str) -> Message:
+        """Tell the sender that a /room or /channel target names no room the bot can find."""
+        reply = FormattedMessage(
+            content=[
+                Text(content="Cannot find a room named "),
+                Code(content=room),
+                Text(content=". Use its exact name, and add the bot to it first."),
+            ]
+        )
         return self._create_response_message(content=reply.render_for(backend), channel_id=channel_id, backend=backend)
 
     def _create_help_command(self, msg: Message, backend: str, channel_id: str) -> BotCommand | None:
