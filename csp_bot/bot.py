@@ -35,8 +35,12 @@ from chatom.csp import BackendRunner
 from chatom.format import Code, FormattedMessage, LineBreak, Text
 from croniter import croniter
 from csp import Outputs, ts
+from csp_gateway import MountPrincipalMiddleware
+from csp_gateway.server.gateway.csp.stage import StagingAction, StagingEvent
 from pydantic import PrivateAttr
 
+from .audit import AuditEntry, AuditLog
+from .authorizer import BotAuthorizer, message_room
 from .backends import (
     DiscordAdapter,
     IRCAdapter,
@@ -63,6 +67,7 @@ from .commands.arguments import ArgumentError, parse_arguments
 from .commands.describe import command_info
 from .commands.management import ManagementCommand, PermsCommand
 from .gateway import GatewayChannels, GatewayModule
+from .grants import GrantStore
 from .permissions import Permissions
 from .persistence import InMemoryStateStore, ScheduledCommandRecord, ScheduleStore, StateStore
 from .sent_messages import SentMessageStore
@@ -74,6 +79,14 @@ from .structs import (
 )
 
 log = getLogger(__name__)
+
+# The audit action for each change to a staged message
+_STAGING_ACTIONS = {
+    StagingAction.ADDED: "stage",
+    StagingAction.REMOVED: "remove",
+    StagingAction.RELEASED: "release",
+    StagingAction.REJECTED: "reject",
+}
 
 __all__ = ("Bot",)
 
@@ -106,6 +119,8 @@ class Bot(GatewayModule):
     _sent_messages: SentMessageStore = PrivateAttr(default_factory=SentMessageStore)
     _authorized_users: dict[Backend, set[str]] = PrivateAttr(default_factory=dict)
     _state_store: StateStore | None = PrivateAttr(default=None)
+    _audit: AuditLog = PrivateAttr()
+    _grants: GrantStore = PrivateAttr()
     _stored_permissions: Permissions = PrivateAttr(default_factory=Permissions)
     _stored_identities: dict[str, LinkedIdentity] = PrivateAttr(default_factory=dict)
     _identities: IdentityMapper = PrivateAttr(default_factory=IdentityMapper)
@@ -113,6 +128,11 @@ class Bot(GatewayModule):
     _bot_user_ids: dict[Backend, str] = PrivateAttr(default_factory=dict)
     _bot_names: dict[Backend, str] = PrivateAttr(default_factory=dict)
     _bot_handles: dict[Backend, str] = PrivateAttr(default_factory=dict)
+    _connected_since: dict[Backend, datetime] = PrivateAttr(default_factory=dict)
+    _last_received: dict[Backend, datetime] = PrivateAttr(default_factory=dict)
+    _last_sent: dict[Backend, datetime] = PrivateAttr(default_factory=dict)
+    _directory_cache: dict[Backend, tuple[float, Any]] = PrivateAttr(default_factory=dict)
+    _directory_warming: dict[Backend, float] = PrivateAttr(default_factory=dict)
     _recent_commands: dict[tuple, deque[datetime]] = PrivateAttr(default_factory=dict)
     _recent_replies: dict[tuple[str, str], deque[datetime]] = PrivateAttr(default_factory=dict)
     _burst_notified: set[tuple] = PrivateAttr(default_factory=set)
@@ -140,6 +160,8 @@ class Bot(GatewayModule):
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
+        self._audit = AuditLog()
+        self._grants = GrantStore(self.config.grants, self.config.principal_links, audit=self._audit)
         self._rebuild_identities()
         if self.config.state_store is not None:
             self.set_state_store(self.config.state_store)
@@ -155,6 +177,8 @@ class Bot(GatewayModule):
             pass  # pydantic-ai / chatom[agent] not installed
         else:
             AgentCommand.set_session_store(state_store, ttl_seconds=AgentCommand._sessions._ttl)
+        self._audit = AuditLog(state_store)
+        self._grants = GrantStore(self.config.grants, self.config.principal_links, store=state_store, audit=self._audit)
         stored = state_store.get(self._PERMISSIONS_NAMESPACE, self._PERMISSIONS_KEY)
         self._stored_permissions = Permissions.model_validate(stored) if stored else Permissions()
         stored = state_store.get(self._PERMISSIONS_NAMESPACE, self._IDENTITIES_KEY) or {}
@@ -200,6 +224,16 @@ class Bot(GatewayModule):
         self._state_store.put(self._PERMISSIONS_NAMESPACE, self._PERMISSIONS_KEY, stored.model_dump(mode="json"))
         self._stored_permissions = stored
 
+    @property
+    def grants(self) -> GrantStore:
+        """Room grants from config and those added at runtime."""
+        return self._grants
+
+    @property
+    def audit(self) -> AuditLog:
+        """The log of sends, staging changes, and grant changes."""
+        return self._audit
+
     def identities(self) -> IdentityMapper:
         """Return configured identities merged with those linked through chat."""
         return self._identities
@@ -235,12 +269,16 @@ class Bot(GatewayModule):
         if not user_id:
             return set()
         principals = {f"{backend}:{user_id}", f"{backend}:*"}
-        identity = self._identities.identity_for(backend, user_id)
-        if identity is None and backend in self.config.trusted_email_backends:
-            identity = self._identities.identity_for_email(self._email_for(backend, user_id, user))
+        identity = self._identity_for(backend, user_id, user)
         if identity is not None and identity.name:
             principals.add(identity.name)
         return principals
+
+    def _identity_for(self, backend: str, user_id: str, user: User | None = None) -> LinkedIdentity | None:
+        identity = self._identities.identity_for(backend, user_id)
+        if identity is None and backend in self.config.trusted_email_backends:
+            identity = self._identities.identity_for_email(self._email_for(backend, user_id, user))
+        return identity
 
     def _email_for(self, backend: str, user_id: str, user: User | None) -> str:
         """Return the user's email address from the message, a cached lookup, or the backend."""
@@ -363,6 +401,9 @@ class Bot(GatewayModule):
             # the send adapter into the channel after every module has
             # connected, so the merged edge below picks those messages up too.
             channels.add_send_channel(GatewayChannels.messages_out)
+            # Staged messages wait for someone with approve on their room to release them.
+            channels.set_stage(GatewayChannels.messages_out, area_per_item=True)
+            self._audit_staging(channels.get_stage_events(GatewayChannels.messages_out))
 
         # Publish responses to adapters
         # chatom handles conversion to backend-specific formats
@@ -445,6 +486,43 @@ class Bot(GatewayModule):
         log.critical("Exiting with status %d: the %s session is lost: %s", _LOST_SESSION_EXIT, backend, error)
         logging.shutdown()
         os._exit(_LOST_SESSION_EXIT)
+
+    def rest(self, app: Any) -> None:
+        middleware = next((m for m in app.gateway.modules if isinstance(m, MountPrincipalMiddleware) and not m.disable), None)
+        authorizer = getattr(middleware, "authorizer", None)
+        if isinstance(authorizer, BotAuthorizer):
+            authorizer.bind(self._grants, self._audit)
+            if self._adapters and self._grants.grants():
+                threading.Thread(target=self._resolve_grant_rooms, name="csp-bot-grant-rooms", daemon=True).start()
+        elif self._grants.grants():
+            log.warning("Room grants are configured, but no BotAuthorizer is mounted, so the gateway does not apply them")
+
+    def _resolve_grant_rooms(self) -> None:
+        """Map room names in grants to channel ids, so a message addressed by id matches a grant written by name."""
+
+        def resolver(backend: str, room: str) -> str | None:
+            channel = self._resolve_channel(room, backend) if backend in self._adapters else None
+            # A lookup by name can fall back to a near match, which must not widen the grant
+            if channel is not None and room in (channel.name, channel.id):
+                return channel.id
+            log.warning("Grant room %s:%s did not resolve to a channel with that exact name; grants for it match only that channel id", backend, room)
+            return None
+
+        self._grants.resolve(resolver)
+
+    @csp.node
+    def _audit_staging(self, event: ts[StagingEvent]):
+        if csp.ticked(event):
+            action = _STAGING_ACTIONS.get(event.action)
+            if action is None:
+                return
+            for item in event.items:
+                if isinstance(item, Message):
+                    backend, channel_id, channel_name = message_room(item)
+                    room = f"{backend}:{channel_id or channel_name}"
+                else:
+                    room = ""
+                self._audit.append(AuditEntry(at=datetime.now(UTC), principal=event.principal, action=action, room=room, ref=event.staging_id))
 
     @csp.node
     def _tag_message_backend(self, backend: str, msg: ts[Message]) -> ts[Message]:
@@ -564,6 +642,7 @@ class Bot(GatewayModule):
             AgentCommand._sessions.update_response_id(session_key, sent.id)
 
     def _record_sent_message(self, backend: str, original: Message, sent: Message) -> None:
+        self._last_sent[backend] = datetime.now(UTC)
         try:
             self._sent_messages.record(backend, original, sent)
         except Exception:
@@ -603,6 +682,7 @@ class Bot(GatewayModule):
             runner.release()
             return None
         self._connected_backends[backend] = (connected_backend, runner.loop)
+        self._connected_since[backend] = datetime.now(UTC)
         log.info(f"Created connected backend for {backend}")
         return (connected_backend, runner.loop)
 
@@ -852,6 +932,7 @@ class Bot(GatewayModule):
         if csp.ticked(msg):
             try:
                 backend = msg.metadata.get("backend", "")
+                self._last_received[backend] = datetime.now(UTC)
                 log.info(f"Processing incoming message from {backend}: content={msg.content[:100] if msg.content else ''!r}")
                 is_to_bot, channel_id, text, mentions = self._is_message_to_bot(msg, backend)
                 log.info(f"is_to_bot={is_to_bot}, channel_id={channel_id}")
@@ -881,6 +962,16 @@ class Bot(GatewayModule):
 
             except Exception:
                 log.exception("Error processing message")
+
+    def _annotate_reply(self, item: Message, command: BotCommand) -> None:
+        """Record who ran the command, whom it mentioned, and the principal linked to its author."""
+        item.metadata.setdefault("requested_by", command.source.id if command.source else "")
+        item.metadata.setdefault("recipients", [user.id for user in command.targets or () if user.id])
+        item.metadata.setdefault("source", "command")
+        identity = self._identity_for(command.backend, command.source.id, command.source) if command.source and command.source.id else None
+        owner = self._grants.principal_for_identity(identity.name) if identity is not None and identity.name else None
+        if owner:
+            item.metadata.setdefault("owner", owner)
 
     @csp.node
     def _handle_commands(self, cmd: ts[BotCommand]) -> Outputs(messages=ts[[Message]], commands=ts[[BotCommand]]):
@@ -965,9 +1056,7 @@ class Bot(GatewayModule):
                         log.debug(f"Processing result item type: {type(item).__name__}, isinstance(Message): {isinstance(item, Message)}")
                         if isinstance(item, Message):
                             log.debug(f"Adding message to buffer: {item.content[:100] if item.content else 'empty'}...")
-                            # The sent-message catalog records who ran the command and whom it mentioned.
-                            item.metadata.setdefault("requested_by", command.source.id if command.source else "")
-                            item.metadata.setdefault("recipients", [user.id for user in command.targets or () if user.id])
+                            self._annotate_reply(item, command)
                             s_buffer.append(item)
                             # Track agent session responses for reply continuity
                             self._track_agent_session_response(item, command)

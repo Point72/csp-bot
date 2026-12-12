@@ -274,7 +274,8 @@ def test_catalog_edit_routes_to_native_room_and_updates_preview(bot, backend, pl
     rendered = FormattedMessage(content=[Text(content="new <text>")]).render_for(platform)
     backend.edit_message.assert_awaited_once_with(message="native-id", content=rendered, channel=room)
     updated = bot._sent_messages.get(record.id, platform)
-    assert updated.preview == "new <text>" and updated.native_id == "edited"
+    assert updated.content == rendered and updated.native_id == "edited"
+    assert updated.preview == " ".join(rendered.split())[:80]
     assert updated.posted_at == record.posted_at
 
 

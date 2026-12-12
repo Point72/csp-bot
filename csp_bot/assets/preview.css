@@ -1,0 +1,115 @@
+/* Message previews on the dashboard: chatom's safe HTML in the dashboard theme. */
+.chatom-preview {
+  color: var(--spa-text);
+  font: inherit;
+  max-width: 100%;
+  min-height: 2rem;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--spa-border);
+  border-radius: 4px;
+  padding: 0.5rem 0.75rem;
+}
+
+.chatom-preview-card {
+  max-height: 20rem;
+  overflow: auto;
+}
+
+.chatom-preview > :first-child {
+  margin-top: 0;
+}
+
+.chatom-preview > :last-child {
+  margin-bottom: 0;
+}
+
+.chatom-preview p,
+.chatom-preview ul,
+.chatom-preview ol,
+.chatom-preview pre,
+.chatom-preview blockquote,
+.chatom-preview table {
+  margin: 0.4rem 0;
+}
+
+.chatom-preview code,
+.chatom-preview pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: color-mix(in srgb, var(--spa-muted) 15%, transparent);
+  border-radius: 3px;
+}
+
+.chatom-preview code {
+  padding: 0.1em 0.3em;
+}
+
+.chatom-preview pre {
+  padding: 0.5rem;
+  overflow-x: auto;
+}
+
+.chatom-preview pre code {
+  padding: 0;
+  background: none;
+}
+
+.chatom-preview blockquote {
+  /* The dashboard's own blockquote style uses a serif font and large padding */
+  font: inherit;
+  padding: 0 0 0 0.75rem;
+  border-left: 3px solid var(--spa-border);
+  color: var(--spa-muted);
+}
+
+.chatom-preview a {
+  color: var(--spa-accent);
+}
+
+.chatom-preview table {
+  border-collapse: collapse;
+}
+
+.chatom-preview th,
+.chatom-preview td {
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--spa-border);
+}
+
+.chatom-preview .chatom-mention,
+.chatom-preview .chatom-channel {
+  padding: 0 0.25em;
+  border-radius: 3px;
+  color: var(--spa-accent);
+  background: color-mix(in srgb, var(--spa-accent) 15%, transparent);
+}
+
+.chatom-preview .chatom-emoji {
+  color: var(--spa-muted);
+}
+
+.chatom-preview .chatom-spoiler {
+  filter: blur(4px);
+  transition: filter 0.1s;
+}
+
+.chatom-preview .chatom-spoiler:hover {
+  filter: none;
+}
+
+.chatom-preview .chatom-attachment,
+.chatom-preview .chatom-embed {
+  margin-top: 0.4rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--spa-border);
+  border-radius: 4px;
+}
+
+.chatom-preview .chatom-embed {
+  border-left: 3px solid var(--spa-accent);
+}
+
+/* A button's box includes its border, as an input's does, so the two are the same height side by side. */
+wa-button::part(base) {
+  box-sizing: border-box;
+}
