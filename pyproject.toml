@@ -91,6 +91,7 @@ develop = [
     "mdformat-myst",
     "mdformat-tables>=1",
     "nh3",
+    "playwright",
     "pytest",
     "pytest-cov",
     "ruff",
