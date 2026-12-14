@@ -1,0 +1,48 @@
+# @package _global_
+#
+# Room grants for messages sent and staged over REST. Combine with any gateway:
+#
+#   csp-bot-start --config-dir=example +gateway=symphony +bot=grants
+#
+# API keys are read from the environment: CSP_BOT_TIM_KEY, CSP_BOT_SVC_KEY.
+# Principals and keys created from the dashboard's Access page are saved to principals.json.
+# The room `symphony:Deploys` is a Symphony room name; a stream id works too.
+modules:
+  bot:
+    config:
+      allow_send_messages: true
+      grants:
+        - subjects: [tim]
+          verbs: [admin]
+          rooms: ["*"]
+        - subjects: [svc]
+          verbs: [post]
+          rooms: ["symphony:Deploys"]
+  mount_principal_middleware:
+    _target_: csp_gateway.MountPrincipalMiddleware
+    store:
+      path: principals.json
+      principals:
+        - id: tim
+        - id: svc
+          kind: service
+      api_keys:
+        - principal_id: tim
+          token: ${oc.env:CSP_BOT_TIM_KEY}
+        - principal_id: svc
+          token: ${oc.env:CSP_BOT_SVC_KEY}
+    authorizer:
+      _target_: csp_bot.BotAuthorizer
+  mount_bot_dashboard:
+    _target_: csp_bot.BotDashboard
+
+# The principal middleware authenticates requests, so it replaces the API key middleware.
+gateway:
+  modules:
+    - /modules/bot
+    - /modules/mount_rest
+    - /modules/mount_controls
+    - /modules/mount_channels_graph
+    - /modules/mount_outputs
+    - /modules/mount_principal_middleware
+    - /modules/mount_bot_dashboard

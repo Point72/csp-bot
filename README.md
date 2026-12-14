@@ -104,7 +104,7 @@ configured persistent state store.
 
 ## Management commands
 
-The default configuration includes `/whoami`, `/logs`, `/messages`, `/perms`, and `/link`.
+The default configuration includes `/whoami`, `/logs`, `/messages`, `/perms`, `/lookup`, and `/link`.
 
 | Command                                             | Access                                                                 | Behavior                                                                                                                                                                                                         |
 | --------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -115,7 +115,8 @@ The default configuration includes `/whoami`, `/logs`, `/messages`, `/perms`, an
 | `/messages delete <id>`                             | Admin, in a DM with the bot or a configured message management channel | Delete one recorded message.                                                                                                                                                                                     |
 | `/perms [command]`                                  | Bot admin, or an admin of the command                                  | List admins, allowed users, and denied users for the bot or one command.                                                                                                                                         |
 | `/perms <kind> <add\|remove> <users> [command]`     | Bot admin, or an admin of the command                                  | Change permissions. `kind` is `admin`, `allow`, or `deny`; users are mentions or user IDs.                                                                                                                       |
-| `/perms identities`, `/perms link`, `/perms unlink` | Bot admin                                                              | List identities, or link and unlink accounts and email addresses.                                                                                                                                                |
+| `/perms identities`, `/perms link`, `/perms unlink` | Bot admin                                                              | List identities, or link and unlink accounts and email addresses. Changes are audited.                                                                                                                           |
+| `/lookup <user\|room> [backend:]<query>`            | Bot admin, in a DM with the bot or a configured log channel            | Look up a user by id, email, handle, or name, or a room by id or exact name, on this backend or the named one. Shows the user's identity and principal, or the room's grants within your admin scope.            |
 | `/link [code\|remove]`                              | Anyone, with the code issued in a direct message                       | Link this account to another of yours.                                                                                                                                                                           |
 
 `/logs` and `/messages list` accept these options. When you give more than one, an entry must match all of them.

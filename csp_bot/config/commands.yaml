@@ -19,6 +19,9 @@ whoami:
 logs:
   _target_: csp_bot.commands.LogsCommandModel
 
+lookup:
+  _target_: csp_bot.commands.LookupCommandModel
+
 messages:
   _target_: csp_bot.commands.MessagesCommandModel
 

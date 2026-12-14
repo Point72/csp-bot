@@ -1,6 +1,7 @@
 """Recent successful bot sends, indexed independently of platform history."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import Lock
@@ -9,6 +10,12 @@ from uuid import NAMESPACE_URL, uuid5
 from chatom import Message
 
 from csp_bot.persistence import InMemoryStateStore, StateStore
+
+
+def _preview(content: str) -> str:
+    """The first 80 characters of `content` on one line, ending in an ellipsis when cut."""
+    text = " ".join(content.split())
+    return text[:80] + "…" if len(text) > 80 else text
 
 
 @dataclass(frozen=True)
@@ -25,6 +32,12 @@ class SentMessage:
     """User ID of whoever ran the command that produced the message, if a command did."""
     recipients: tuple[str, ...] = ()
     """User IDs the command mentioned."""
+    owner: str = ""
+    """The principal that caused the send: the API caller, the submitter of a staged message, or the command author's linked principal."""
+    source: str = ""
+    """How the message came to be sent: command, api, or staged."""
+    content: str = ""
+    """The full message text as the bot sent it, in the backend's native markup."""
 
 
 class SentMessageStore:
@@ -33,6 +46,15 @@ class SentMessageStore:
     def __init__(self, store: StateStore | None = None):
         self._store = store if store is not None else InMemoryStateStore()
         self._lock = Lock()
+        self._listeners: list[Callable[[], None]] = []
+
+    def add_listener(self, callback: Callable[[], None]) -> None:
+        """Call ``callback()`` after each record is added or changed."""
+        self._listeners.append(callback)
+
+    def _changed(self) -> None:
+        for callback in self._listeners:
+            callback()
 
     def record(self, backend: str, original: Message, sent: Message) -> SentMessage | None:
         channel_id = sent.channel_id or original.channel_id
@@ -54,15 +76,19 @@ class SentMessageStore:
                 channel_name=" ".join((sent.channel_name or original.channel_name).split())[:50],
                 native_id=sent.id,
                 posted_at=datetime.now(UTC),
-                preview=" ".join(content.split())[:80],
+                preview=_preview(content),
                 requested_by=str(original.metadata.get("requested_by", "")),
                 recipients=tuple(original.metadata.get("recipients", ())),
+                owner=str(original.metadata.get("owner", "")),
+                source=str(original.metadata.get("source", "")),
+                content=original.content or "",
             )
             self._store.put(self.namespace, key, record)
             records = sorted(self._store.records(self.namespace), key=lambda item: (item.value.posted_at, item.key), reverse=True)
             for expired in records[1000:]:
                 self._store.delete(self.namespace, expired.key)
-            return record
+        self._changed()
+        return record
 
     def get(self, message_id: str, backend: str) -> SentMessage | None:
         record = self._store.get(self.namespace, message_id)
@@ -104,11 +130,19 @@ class SentMessageStore:
         page = records[:limit]
         return page, page[-1].id if len(records) > limit else ""
 
+    def records(self) -> list[SentMessage]:
+        """Every record, across backends, newest first."""
+        records = [item.value for item in self._store.records(self.namespace) if isinstance(item.value, SentMessage)]
+        records.sort(key=lambda item: (item.posted_at, item.id), reverse=True)
+        return records
+
     def update(self, record: SentMessage, *, content: str | None = None, native_id: str = "", deleted: bool = False) -> None:
         updated = replace(
             record,
-            preview=" ".join(content.split())[:80] if content is not None else record.preview,
+            preview=_preview(content) if content is not None else record.preview,
+            content=content if content is not None else record.content,
             native_id=native_id or record.native_id,
             deleted=deleted,
         )
         self._store.put(self.namespace, record.id, updated)
+        self._changed()

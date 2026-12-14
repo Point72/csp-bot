@@ -40,10 +40,10 @@ classifiers = [
 dependencies = [
     "beautifulsoup4",
     "ccflow>=0.5.2",
-    "chatom>=0.2.15",
+    "chatom>=0.2.16",
     "croniter",
     "csp>=0.9,<1",
-    "csp-gateway>=2.5,<4",
+    "csp-gateway>=3.1,<4",
     "hydra-core",
     "pandas",
     "pydantic>=2",
@@ -66,6 +66,11 @@ claude-agent = [
 persistence = [
     "fsspec",
 ]
+dashboard = [
+    "nh3",
+    "spaday>=0.14.6",
+    "spaday-codemirror>=0.2.1",
+]
 develop = [
     "build",
     "bump-my-version",
@@ -85,9 +90,12 @@ develop = [
     "mdformat",
     "mdformat-myst",
     "mdformat-tables>=1",
+    "nh3",
     "pytest",
     "pytest-cov",
     "ruff",
+    "spaday>=0.14.6",
+    "spaday-codemirror>=0.2.1",
     "twine",
     "ty",
     "uv",

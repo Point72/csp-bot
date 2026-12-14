@@ -1,29 +1,27 @@
 """Identity, logs, and management of recent bot messages."""
 
-import asyncio
 import re
 import secrets
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
-from chatom import Account, Channel, LinkedIdentity, Message
-from chatom.base.capabilities import Capability
-from chatom.format import CodeBlock, FormattedMessage, Text
+from chatom import Account, LinkedIdentity, Message
+from chatom.format import Bold, CodeBlock, FormattedMessage, Table, Text
 from pydantic import ValidationError
 
+from csp_bot.identities import add_account, remove_account, remove_email, remove_identity, set_email
+from csp_bot.message_actions import MessageChangeError, change_message
 from csp_bot.permissions import CommandPermissions, Entry, PermissionKind
 from csp_bot.structs import BotCommand
 
 from .base import BaseCommand, BaseCommandModel, ReplyCommand, render_text
 
 if TYPE_CHECKING:
-    from chatom.backend import BackendBase
-
     from csp_bot.bot import Bot
     from csp_bot.persistence import StateStore
-    from csp_bot.sent_messages import SentMessage
 
 log = getLogger(__name__)
 
@@ -365,49 +363,14 @@ class MessagesCommand(AdminCommand):
                 return Message(
                     content=render_text(command, "That message is already marked deleted."), channel=command.channel, backend=command.backend
                 )
-            connection = self._bot._ensure_backend_connected(command.backend)
-            if connection is None:
-                content = render_text(command, "Backend is unavailable.")
-            else:
-                backend, loop = connection
-                text = " ".join(args[2:])
-                log.info(
-                    "Message action=%s backend=%s user=%s channel=%s message=%s",
-                    args[0],
-                    command.backend,
-                    command.source.id,
-                    record.channel_id,
-                    record.native_id,
-                )
-                operation = asyncio.wait_for(self._change(backend, record, args[0], text), timeout=30)
-                try:
-                    if loop.is_running():
-                        content = render_text(command, asyncio.run_coroutine_threadsafe(operation, loop).result())
-                    else:
-                        content = render_text(command, loop.run_until_complete(operation))
-                except Exception:
-                    log.exception("Message action failed backend=%s channel=%s message=%s", command.backend, record.channel_id, record.native_id)
-                    content = render_text(command, "Message action failed. Check bot logs for the backend error.")
+            action, text = args[0], " ".join(args[2:])
+            rendered = FormattedMessage(content=[Text(content=text)]).render_for(record.backend) if action == "edit" else ""
+            try:
+                change_message(self._bot, record, action, f"{command.backend}:{command.source.id}", rendered)
+                content = render_text(command, f"{'Deleted' if action == 'delete' else 'Edited'} message {record.id} in {record.channel_id}.")
+            except MessageChangeError as exc:
+                content = render_text(command, exc.reason)
         return Message(content=content, channel=command.channel, backend=command.backend)
-
-    async def _change(self, backend: "BackendBase", record: "SentMessage", action: str, text: str) -> str:
-        capability = Capability.DELETING if action == "delete" else Capability.EDITING
-        if not backend.capabilities or not backend.capabilities.supports(capability):
-            return f"This backend does not support {action} for messages."
-        channel = Channel(id=record.channel_id)
-        if action == "delete":
-            await backend.delete_message(message=record.native_id, channel=channel)
-            native_id = record.native_id
-        else:
-            rendered = FormattedMessage(content=[Text(content=text)]).render_for(record.backend)
-            edited = await backend.edit_message(message=record.native_id, content=rendered, channel=channel)
-            native_id = edited.id or record.native_id
-        try:
-            self._bot._sent_messages.update(record, content=text if action == "edit" else None, native_id=native_id, deleted=action == "delete")
-        except Exception:
-            log.exception("Backend action succeeded but catalog update failed for %s", record.id)
-            return f"Message {action} succeeded, but the local catalog could not be updated."
-        return f"{'Deleted' if action == 'delete' else 'Edited'} message {record.id} in {record.channel_id}."
 
 
 class PermsCommand(ManagementCommand):
@@ -568,54 +531,145 @@ class PermsCommand(ManagementCommand):
         if not unlinking and not (accounts or emails):
             return render_text(command, f"Usage: {self.usage()}")
 
-        stored = {key: identity.model_copy(deep=True) for key, identity in self._bot._stored_identities.items()}
-        configured = self._bot.config.identities.get(name)
+        by = self._account_entry(Account(backend=command.backend, id=command.source.id))
         lines = []
-        if unlinking:
-            identity = stored.get(name)
-            if identity is None:
-                return render_text(command, f"{name} has no accounts linked through chat." if configured else f"No identity is named {name}.")
-            if not (accounts or emails):
-                del stored[name]
-                lines.append(f"Removed everything linked to {name} through chat.")
-            for account in accounts:
-                if account in identity.refs:
-                    identity.refs.discard(account)
+        for account in accounts:
+            try:
+                if unlinking:
+                    remove_account(self._bot, name, account, by)
                     lines.append(f"Unlinked {account} from {name}.")
-                elif configured is not None and account in configured.refs:
-                    lines.append(f"{account} is linked to {name} through the bot's configuration; remove it there.")
                 else:
-                    lines.append(f"{account} is not linked to {name}.")
-            for email in emails:
-                if identity.email == email:
-                    identity.email = ""
-                    lines.append(f"Removed {email} from {name}.")
-                else:
-                    lines.append(f"{email} is not {name}'s email address through chat.")
-            if name in stored and not identity.refs and not identity.email:
-                del stored[name]
-        else:
-            identities = self._bot.identities()
-            identity = stored.setdefault(name, LinkedIdentity(name=name))
-            for account in accounts:
-                owner = identities.identity_for(account.backend, account.id)
-                if owner is not None:
-                    lines.append(f"{account} is already linked to {owner.name}.")
-                else:
-                    identity.refs.add(account)
+                    add_account(self._bot, name, account, by)
                     lines.append(f"Linked {account} to {name}.")
-            for email in emails:
-                owner = identities.identity_for_email(email)
-                if owner is not None and owner.name != name:
-                    lines.append(f"{email} already belongs to {owner.name}.")
-                else:
-                    identity.email = email
-                    lines.append(f"Set {name}'s email address to {email}.")
-            if not identity.refs and not identity.email:
-                del stored[name]
-        self._bot.save_identities(stored)
+            except ValueError as exc:
+                lines.append(str(exc))
+        if unlinking and not accounts and not emails:
+            edits = [(lambda: remove_identity(self._bot, name, by), f"Removed everything linked to {name} through chat.")]
+        elif unlinking:
+            edits = [(lambda email=email: remove_email(self._bot, name, email, by), f"Removed {email} from {name}.") for email in emails]
+        else:
+            edits = [(lambda email=email: set_email(self._bot, name, email, by), f"Set {name}'s email address to {email}.") for email in emails]
+        for edit, done in edits:
+            try:
+                edit()
+                lines.append(done)
+            except ValueError as exc:
+                lines.append(str(exc))
         log.info("Identity %s %s accounts=%s emails=%s by user=%s", args[0], name, accounts, emails, command.source.id)
         return render_text(command, "\n".join(lines))
+
+
+class LookupCommand(ManagementCommand):
+    """Look up a user or a room on a backend: what the backend knows, and what csp-bot links to it."""
+
+    category = "Admin"
+
+    def command(self) -> str:
+        return "lookup"
+
+    def name(self) -> str:
+        return "Lookup"
+
+    def help(self) -> str:
+        return "Look up a user or room by id, name, email, or handle, in a DM with the bot or a configured log channel. Bot admins only."
+
+    def usage(self) -> str:
+        return "/lookup user <query> | /lookup room <query>; prefix the query with backend: to search another backend"
+
+    # Lookups wait on backend APIs, so they run here instead of on the thread that runs every command
+    _executor: ClassVar[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=2, thread_name_prefix="csp-bot-lookup")
+    _pending: ClassVar[dict[str, Future]] = {}
+    poll_seconds: ClassVar[float] = 0.25
+
+    @staticmethod
+    def _key(command: BotCommand) -> str:
+        return f"lookup:{command.backend}:{command.source.id}:{command.channel_id}:{command.id}"
+
+    def preexecute(self, command: BotCommand) -> BotCommand:
+        key = self._key(command)
+        if key not in self._pending:
+            self._pending[key] = self._executor.submit(self._reply, command)
+        command.delay = datetime.now(UTC) + timedelta(seconds=self.poll_seconds)
+        return command
+
+    def execute(self, command: BotCommand) -> Message | list[BotCommand]:
+        key = self._key(command)
+        future = self._pending.get(key)
+        if future is None:
+            # Run without preparing, as a schedule may: start the lookup now
+            command = self.preexecute(command)
+            return [command]
+        if not future.done():
+            command.delay = datetime.now(UTC) + timedelta(seconds=self.poll_seconds)
+            return [command]
+        del self._pending[key]
+        try:
+            content = future.result()
+        except Exception:
+            log.exception("Lookup failed")
+            content = render_text(command, "The lookup failed; see the bot's log.")
+        return Message(content=content, channel=command.channel, backend=command.backend)
+
+    def _reply(self, command: BotCommand) -> str:
+        from csp_bot.directory import NotConnected, lookup_room, lookup_user, seen_only_note
+
+        try:
+            return self._lookup(command, lookup_user, lookup_room, seen_only_note)
+        except NotConnected as exc:
+            return render_text(command, f"{exc}.")
+
+    def _lookup(self, command: BotCommand, lookup_user, lookup_room, seen_only_note) -> str:
+
+        args = list(command.args)
+        if len(args) < 2 or args[0] not in ("user", "room"):
+            return render_text(command, f"Usage: {self.usage()}")
+        if not self._bot.permissions().is_admin(self._bot.principals(command.backend, command.source.id, command.source)):
+            return render_text(command, "Only a bot admin can look up users and rooms.")
+        log_channels = self._bot.config.management.log_channels.get(command.backend, set())
+        if command.channel_id not in log_channels and not self._in_direct_message(command):
+            return render_text(command, "Use a direct message with the bot or a configured log channel to look up users and rooms.")
+        kind, query = args[0], " ".join(args[1:])
+        backend = command.backend
+        prefix, _, rest = query.partition(":")
+        if rest and prefix in self._bot._adapters:
+            backend, query = prefix, rest
+        if kind == "user":
+            match = lookup_user(self._bot, backend, query)
+            if match is None:
+                return render_text(command, " ".join(filter(None, [f"No user matches {query} on {backend}.", seen_only_note(backend)])))
+            user = match.user
+            rows = [("Backend", backend), ("Id", user.id), ("Name", user.name), ("Handle", user.handle), ("Email", user.email)]
+            rows += [("Identity", match.identity or "none"), ("Principal", match.principal or "none")]
+            if match.seen_only:
+                rows.append(("Note", seen_only_note(backend)))
+            return _table(command, f"User {query}", rows)
+        room = lookup_room(self._bot, backend, query)
+        if room is None:
+            return render_text(command, f"No room named {query} on {backend}.")
+        kind_name = getattr(room.channel_type, "value", room.channel_type)
+        rows = [("Backend", backend), ("Id", room.id), ("Name", room.name), ("Kind", str(kind_name)), ("Topic", room.topic or "")]
+        rows.append(("Grants", self._room_grants(command, backend, room.id)))
+        return _table(command, f"Room {query}", rows)
+
+    def _room_grants(self, command: BotCommand, backend: str, channel_id: str) -> str:
+        """The grants on a room within the caller's admin scope, through the principal their chat identity links to."""
+        from csp_gateway.server.middleware.principals import Principal
+
+        identity = self._bot.identities().identity_for(command.backend, command.source.id)
+        principal_id = self._bot.grants.principal_for_identity(identity.name) if identity is not None else None
+        if not principal_id:
+            return "No principal is linked to you, so grants are not shown."
+        grants = self._bot.grants
+        viewer = Principal(id=principal_id)
+        shown = [grant for grant in grants.grants_covering(backend, channel_id) if grants.within_scope(grant.rooms, viewer)]
+        return "; ".join(f"{', '.join(grant.subjects)}: {', '.join(grant.verbs)} on {', '.join(grant.rooms)}" for grant in shown) or "none"
+
+
+def _table(command: BotCommand, title: str, rows: list[tuple[str, str]]) -> str:
+    message = FormattedMessage()
+    message.content.append(Bold(child=Text(content=title)))
+    message.content.append(Table.from_dict_list([{"Field": key, "Value": value} for key, value in rows], columns=["Field", "Value"]))
+    return message.render_for(command.backend)
 
 
 class LinkCommand(ManagementCommand):
@@ -737,6 +791,10 @@ def _show(entry: Entry) -> str:
 
 class WhoamiCommandModel(BaseCommandModel):
     command: type[BaseCommand] = WhoamiCommand
+
+
+class LookupCommandModel(BaseCommandModel):
+    command: type[BaseCommand] = LookupCommand
 
 
 class LogsCommandModel(BaseCommandModel):

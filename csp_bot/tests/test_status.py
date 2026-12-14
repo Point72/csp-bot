@@ -49,6 +49,7 @@ def test_status_shows_versions_uptime_and_each_backend():
     bot._adapters = {"slack": object(), "telegram": object(), "discord": object()}
     bot._connected_backends = {"slack": (SimpleNamespace(connected=True), None), "telegram": (SimpleNamespace(connected=False), None)}
     bot._bot_handles = {"slack": "chatombot"}
+    bot._bot_user_ids = {"slack": "U0BOT"}
     bot._bot_names = {"telegram": "chatom-bot"}
     command = StatusCommand()
     bot_command = command.preexecute(_command(), bot)
@@ -59,7 +60,7 @@ def test_status_shows_versions_uptime_and_each_backend():
 
     assert f"csp-bot {csp_bot.__version__}, chatom {chatom.__version__}" in content
     assert "Uptime" in content
-    assert "Slack            | connected as chatombot" in content
+    assert "Slack            | connected as chatombot (U0BOT)" in content
     assert "Telegram         | not connected" in content
     assert "Discord          | not connected" in content
 

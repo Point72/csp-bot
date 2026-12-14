@@ -99,3 +99,52 @@ def test_page_keeps_a_time_window_and_limit():
     assert [item.native_id for item in last] == ["5", "4"]
     rest, _ = store.page("slack", cursor, limit=2)
     assert [item.native_id for item in rest] == ["3", "2"]
+
+
+def test_sent_message_keeps_owner_and_source():
+    store = SentMessageStore()
+    original = Message(content="hi", channel=Channel(id="C1"), metadata={"owner": "svc", "source": "api"})
+    record = store.record("slack", original, Message(id="m1", content="hi", channel=Channel(id="C1")))
+    assert (record.owner, record.source) == ("svc", "api")
+
+    plain = store.record("slack", Message(content="x", channel=Channel(id="C1")), Message(id="m2", content="x", channel=Channel(id="C1")))
+    assert (plain.owner, plain.source) == ("", "")
+
+
+def test_record_keeps_full_content():
+    store = SentMessageStore()
+    text = "word " * 60
+    original = Message(id="1", content=text, channel=Channel(id="room"))
+    sent = Message(id="1", content="rendered differently", channel=Channel(id="room"))
+    assert store.record("slack", original, sent).content == text
+    same = store.record("slack", Message(id="2", content=text, channel=Channel(id="room")), Message(id="2", content=text, channel=Channel(id="room")))
+    assert same.content == text
+    assert len(same.preview) == 81 and same.preview.endswith("…")
+
+
+def test_update_replaces_content():
+    store = SentMessageStore()
+    record = _record(store, 1)
+    store.update(record, content="edited **text**")
+    updated = store.get(record.id, "slack")
+    assert updated.content == "edited **text**"
+    assert updated.preview == "edited **text**"
+
+
+def test_records_lists_all_backends_newest_first():
+    store = SentMessageStore()
+    now = datetime(2026, 12, 8, tzinfo=UTC)
+    with patch("csp_bot.sent_messages.datetime") as clock:
+        for index, backend in enumerate(["slack", "telegram", "symphony"]):
+            clock.now.return_value = now + timedelta(seconds=index)
+            _record(store, index, backend=backend)
+    assert [record.backend for record in store.records()] == ["symphony", "telegram", "slack"]
+
+
+def test_preview_marks_cut_text():
+    store = SentMessageStore()
+    message = Message(id="1", content="word " * 40, channel=Channel(id="room"))
+    record = store.record("slack", message, message)
+    assert record.preview.endswith("…") and len(record.preview) == 81
+    short = Message(id="2", content="hi there", channel=Channel(id="room"))
+    assert store.record("slack", short, short).preview == "hi there"

@@ -16,6 +16,7 @@ __version__ = "2.1.0"
 # Re-export chatom types for convenience
 from chatom import Channel, Message, User
 
+from .authorizer import BotAuthorizer
 from .bot import Bot
 from .bot_config import BotConfig, DiscordConfig, IRCConfig, MatrixConfig, SlackConfig, SymphonyConfig, TelegramConfig, ZulipConfig
 from .commands import (
@@ -39,7 +40,9 @@ from .commands import (
     command,
     mention_user,
 )
+from .dashboard import BotDashboard
 from .gateway import CspBotGateway, Gateway, GatewayChannels, GatewayModule, GatewaySettings
+from .grants import Grant
 from .permissions import CommandPermissions, Permissions
 from .persistence import FsspecStateStore, InMemoryStateStore, ScheduledCommandRecord, ScheduleStore, StateStore, StoredRecord
 from .structs import Backend, BotCommand, BotMessage, CommandVariant
@@ -53,8 +56,10 @@ __all__ = (
     "BaseCommand",
     "BaseCommandModel",
     "Bot",
+    "BotAuthorizer",
     "BotCommand",
     "BotConfig",
+    "BotDashboard",
     "BotInfo",
     "BotMessage",
     "Channel",
@@ -73,6 +78,7 @@ __all__ = (
     "GatewayChannels",
     "GatewayModule",
     "GatewaySettings",
+    "Grant",
     "HelpCommand",
     "IRCConfig",
     "InMemoryStateStore",

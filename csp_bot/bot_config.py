@@ -8,7 +8,7 @@ from typing import Any
 
 from ccflow import BaseModel
 from chatom import LinkedIdentity
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from .backends import (
     DiscordConfig as ChatomDiscordConfig,
@@ -19,6 +19,7 @@ from .backends import (
     TelegramConfig as ChatomTelegramConfig,
     ZulipConfig as ChatomZulipConfig,
 )
+from .grants import Grant
 from .permissions import Permissions
 
 __all__ = (
@@ -170,6 +171,14 @@ class BotConfig(BaseModel):
         default_factory=set,
         description="Backends whose user email addresses are verified, so an account there matches the identity with the same email.",
     )
+    grants: list[Grant] = Field(
+        default_factory=list,
+        description="Which principals may post, stage, approve, or administer in which rooms when the gateway mounts a BotAuthorizer.",
+    )
+    principal_links: dict[str, str] = Field(
+        default_factory=dict,
+        description="Gateway principal id to identity name, so a command's author owns its replies.",
+    )
     state_store: Any = Field(
         default=None,
         description="StateStore for schedules, the sent-message catalog, and permission changes made with /perms. None keeps them in memory.",
@@ -185,6 +194,13 @@ class BotConfig(BaseModel):
                 raise ValueError(f"Identity {name!r} is named {identity.name!r}")
             identity.name = name
         return identities
+
+    @model_validator(mode="after")
+    def _check_principal_links(self) -> "BotConfig":
+        for principal, identity in self.principal_links.items():
+            if identity not in self.identities:
+                raise ValueError(f"principal_links maps {principal!r} to unknown identity {identity!r}")
+        return self
 
     reply_to_unknown_commands: bool = Field(
         default=True,

@@ -5,6 +5,7 @@ Provides the CSP Gateway integration with chatom-based bot.
 
 from functools import wraps
 from logging import getLogger
+from pathlib import Path
 from typing import Any
 
 from chatom import Message
@@ -24,6 +25,8 @@ from csp_bot.commands import BaseCommandModel, CommandModel
 from csp_bot.structs import BotCommand
 
 log = getLogger(__name__)
+
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
 __all__ = (
     "Channels",
@@ -65,6 +68,9 @@ class GatewaySettings(BaseGatewaySettings):
     TITLE: str = "CSP Bot"
     DESCRIPTION: str = "# Welcome to CSP Bot API\nREST/Websocket interfaces to CSP Gateway engine with chatom support."
     VERSION: str = __version__
+    CUSTOM_STATIC_DIR: str = str(ASSETS_DIR)
+    HEADER_LOGO: str = "/custom/csp-bot.png"
+    FAVICON: str = "/custom/csp-bot.png"
 
 
 class CspBotGateway(BaseGateway):

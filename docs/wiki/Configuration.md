@@ -130,6 +130,175 @@ The per-platform `config` block is the corresponding [`chatom`](https://github.c
 
 All of these configs live in-source under [csp_bot/config](https://github.com/Point72/csp-bot/tree/main/csp_bot/config); copy or extend them as the basis for your own.
 
+## Room grants
+
+With `allow_send_messages`, anyone who can reach the REST API can make the bot post anywhere it is a member.
+Room grants limit that per caller and per room.
+They need csp-gateway's `MountPrincipalMiddleware` with `csp_bot.BotAuthorizer` as its authorizer, which takes the place of `MountAPIKeyMiddleware`:
+
+**example/bot/grants.yaml**
+
+```yaml
+# @package _global_
+modules:
+  bot:
+    config:
+      allow_send_messages: true
+      grants:
+        - subjects: [tim]
+          verbs: [admin]
+          rooms: ["*"]
+        - subjects: [svc]
+          verbs: [post]
+          rooms: ["symphony:Deploys"]
+  mount_principal_middleware:
+    _target_: csp_gateway.MountPrincipalMiddleware
+    store:
+      path: principals.json
+      principals:
+        - id: tim
+        - id: svc
+          kind: service
+      api_keys:
+        - principal_id: tim
+          token: ${oc.env:CSP_BOT_TIM_KEY}
+        - principal_id: svc
+          token: ${oc.env:CSP_BOT_SVC_KEY}
+    authorizer:
+      _target_: csp_bot.BotAuthorizer
+  mount_bot_dashboard:
+    _target_: csp_bot.BotDashboard
+
+gateway:
+  modules:
+    - /modules/bot
+    - /modules/mount_rest
+    - /modules/mount_controls
+    - /modules/mount_channels_graph
+    - /modules/mount_outputs
+    - /modules/mount_principal_middleware
+    - /modules/mount_bot_dashboard
+```
+
+```bash
+csp-bot-start --config-dir=example +gateway=symphony +bot=grants
+```
+
+When grants are configured but no `BotAuthorizer` is mounted, the bot logs a warning and the gateway does not check them.
+
+### Subjects
+
+A grant's `subjects` name who it applies to:
+
+| Subject           | Matches                                                   |
+| :---------------- | :-------------------------------------------------------- |
+| `svc`             | The csp-gateway principal with that id                    |
+| `group:<name>`    | Every principal in that group                             |
+| `identity:<name>` | The principal linked to that csp-bot identity (see below) |
+
+### Rooms
+
+A room pattern is one of:
+
+- `*`, every room on every backend;
+- `<backend>:*`, every room on one backend, such as `slack:*`;
+- `<backend>:<room>`, where `<room>` is a channel id or a glob matched against channel ids, such as `slack:C0123ABCD` or `slack:C01*`, or a room name without glob characters, such as `symphony:Deploys`.
+
+The backend part cannot be a glob.
+The bot looks up the channel id of each room name once it starts, and uses it only when the backend finds a room with exactly that name; otherwise it logs a warning.
+Grants are checked against the channel id a message is sent to, never against the channel name the message carries.
+
+### Verbs
+
+| Verb         | Allows                                                                             |
+| :----------- | :--------------------------------------------------------------------------------- |
+| `post`       | `POST /api/v1/send/messages_out` for the room                                      |
+| `stage`      | `POST /api/v1/stage/messages_out` for the room                                     |
+| `approve`    | Releasing or rejecting someone else's staged message for the room                  |
+| `read`       | Reading `messages_out` for the room, and its sent messages on the dashboard        |
+| `edit:own`   | Editing one's own sent messages for the room from the dashboard                    |
+| `edit:any`   | Editing anyone's sent messages for the room from the dashboard                     |
+| `delete:own` | Deleting one's own sent messages for the room from the dashboard                   |
+| `delete:any` | Deleting anyone's sent messages for the room from the dashboard                    |
+| `admin`      | Everything above, approving one's own staged message, and granting rooms it covers |
+
+Chat `/messages edit` and `/messages delete` do not check these verbs.
+
+Requests for any channel other than `messages_out` need the verb on `*`.
+A caller with `stage` but not `post` on a room gets a 403 from `/send` that points it to `/stage/messages_out`.
+
+Grants from configuration are fixed.
+Grants added at runtime are kept in the bot's state store, and only someone with `admin` on every room in a grant can add or remove it.
+
+### Message owners
+
+The authorizer stamps each message it allows with `metadata["owner"]`, the principal's id, and `metadata["source"]`, `api` or `staged`, replacing anything the caller set.
+Replies to chat commands get `source` set to `command`.
+To give them an owner, link the principal to the author's identity with `principal_links`, which maps principal ids to identity names:
+
+```yaml
+modules:
+  bot:
+    config:
+      identities:
+        tim:
+          refs: ["slack:U0123ABCD", "symphony:12345"]
+      principal_links:
+        tim: tim
+```
+
+Each linked identity must exist in `identities`.
+The sent-message catalog (`/messages`) keeps `owner` and `source` for each message.
+
+### Audit log
+
+The bot appends an entry to its audit log for each send the authorizer allows, each refused send, stage, or approval, each stage, remove, release, and reject of a staged message, each grant change, each edit or delete of a sent message, and each principal or key change made from the dashboard.
+An entry has the time, the principal, the action, the room, whether it was allowed, and the message or staging id.
+Entries are kept in the state store under the `csp_bot.audit` namespace for 365 days.
+
+## Dashboard
+
+`csp_bot.BotDashboard` adds five tabs to the gateway's web UI, Messages, Approvals, Backends, Access, and Audit, and the `/api/v1/bot/...` routes they call.
+It needs the room grants setup above; without a `MountPrincipalMiddleware` whose authorizer is a `BotAuthorizer`, it logs a warning and mounts nothing.
+Install the `dashboard` extra and start the gateway with its UI:
+
+```bash
+pip install "csp-bot[dashboard]"
+csp-bot-start --config-dir=example +gateway=symphony +bot=grants start.ui=true
+```
+
+The dashboard opens on Messages, with Approvals, Backends, Access, and Audit beside it.
+A browser without a session goes to the sign-in page and returns to the dashboard afterwards.
+Without `store.path`, principals and keys created from the Access page are lost when the gateway restarts.
+
+Each page shows a viewer only what their grants cover:
+
+| Page      | Shows                                                                                                                    | Actions                                                                                                                  |
+| :-------- | :----------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------- |
+| Messages  | Sent messages in rooms where the viewer has `read`                                                                       | Filter by text, room, owner, and source; edit and delete, with `edit:own` or `edit:any` and `delete:own` or `delete:any` |
+| Approvals | Staged messages in rooms where the viewer has `approve`, and their own staged messages where they have `admin`           | Approve and reject                                                                                                       |
+| Backends  | Each configured backend, the bot's name and id there, and the rooms the bot is in, for any `admin`                       | Look up a room; looking up a user needs `admin` on `*`                                                                   |
+| Access    | Every principal for `admin` on `*`, otherwise the service principals the viewer created; grants in rooms they administer | Create service principals, keys, and grants; links and chat identities need `admin` on `*`                               |
+| Audit     | Entries the viewer made or whose rooms they administer                                                                   | Filter by room, principal, and action                                                                                    |
+
+Creating a service principal needs `admin` on at least one room.
+A key for a principal can be created, rotated, or revoked by an `admin` on `*`, or by whoever created the principal while they administer every grant that names it.
+A new key's secret is shown once.
+
+The Access page shows access by person or service, by room, and, for an `admin` on `*`, by chat identity.
+New grant opens a form that picks who from known principals, groups, and identities, and a room from the rooms the bot is in on a backend, or by name, which is checked against the backend.
+A principal's or a room's own New grant starts the form on that principal or room.
+The grant names the room by id, so renaming the room does not change what the grant covers.
+Its Chat identities view adds an account to an identity, or creates the identity, from a user lookup, and removes accounts that did not come from configuration.
+
+The Messages and Audit tables show the newest 100 matching rows, and Load more fetches the next 100.
+Filters are applied on the server, so they search every stored row, not only the loaded ones.
+Opening a message loads its full text.
+For a message sent before the bot recorded message text, the editor shows the copy the backend returns, which can use different markup than the bot sent.
+
+An open page updates when grants change.
+When a viewer's key is revoked or their groups change, an open page keeps its view until it is reloaded, but each action it sends is checked again and refused if no longer allowed.
+
 ## Configure an agent model
 
 Install the agent dependencies:
