@@ -5,7 +5,7 @@ A simple command that echoes back messages using FormattedMessage.
 
 from logging import getLogger
 
-from chatom import Message, mention_user_for_backend
+from chatom import Message, User, mention_user_for_backend
 from chatom.format import FormattedMessage, Text
 from chatom.format.text import Raw
 
@@ -34,20 +34,39 @@ class EchoCommand(ReplyToOtherCommand):
     def execute(self, command: BotCommand) -> Message | None:
         log.info(f"Echo command: {command.command}")
 
-        text = " ".join(command.args) if command.args else ""
-        has_targets = bool(command.targets)
-
-        if not text and not has_targets:
+        args = list(command.args or ())
+        targets = list(command.targets or ())
+        if not args and not targets:
             return None
 
+        # Put each mention back where it was written; without positions, mentions follow the text.
+        positions = list(command.target_positions or ())
+        if len(positions) != len(targets):
+            positions = [len(args)] * len(targets)
+        mentions_at: dict[int, list[User]] = {}
+        for target, position in zip(targets, positions):
+            mentions_at.setdefault(min(max(position, 0), len(args)), []).append(target)
+
         msg = FormattedMessage(metadata={"backend": command.backend})
-        if text:
-            msg.content.append(Text(content=text))
-        for target in command.targets:
+        words: list[str] = []
+
+        def add(node: Text | Raw) -> None:
             if msg.content:
                 msg.content.append(Text(content=" "))
-            # The backend's own mention syntax; Zulip needs @**name|id**, which no chatom format renders.
-            msg.content.append(Raw(content=mention_user_for_backend(target, command.backend)))
+            msg.content.append(node)
+
+        for index in range(len(args) + 1):
+            if index in mentions_at:
+                if words:
+                    add(Text(content=" ".join(words)))
+                    words = []
+                for target in mentions_at[index]:
+                    # The backend's own mention syntax; Zulip needs @**name|id**, which no chatom format renders.
+                    add(Raw(content=mention_user_for_backend(target, command.backend)))
+            if index < len(args):
+                words.append(args[index])
+        if words:
+            add(Text(content=" ".join(words)))
 
         return Message(
             content=msg.render_for(command.backend),

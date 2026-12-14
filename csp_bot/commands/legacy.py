@@ -61,6 +61,7 @@ class LegacyCommandAdapter:
             args=tuple(ctx.args),
             source=ctx.source,
             targets=tuple(ctx.targets),
+            target_positions=tuple(ctx.target_positions),
             channel_id=ctx.channel.id if ctx.channel else "",
             channel_name=ctx.channel.name if ctx.channel else "",
             backend=ctx.backend,
