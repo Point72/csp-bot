@@ -21,8 +21,8 @@ log = getLogger(__name__)
 
 class MessageChangeError(Exception):
     """A change that was not made. ``status`` is the HTTP status for it: 409 when the backend cannot make
-    it, 503 when the backend is not connected, 502 when the backend failed, 500 when the backend made it
-    but the catalog could not be updated."""
+    it, 422 when the backend rejected the content, 503 when the backend is not connected, 502 when the
+    backend failed, 500 when the backend made it but the catalog could not be updated."""
 
     def __init__(self, status: int, reason: str):
         super().__init__(reason)
@@ -64,6 +64,10 @@ def change_message(bot: "Bot", record: SentMessage, action: Literal["edit", "del
             native_id = asyncio.run_coroutine_threadsafe(operation, loop).result()
         else:
             native_id = loop.run_until_complete(operation)
+    except ValueError as exc:
+        # chatom raises ValueError when the backend refuses the request itself, such as MessageML that does not parse
+        log.warning("Message action rejected backend=%s channel=%s message=%s: %s", record.backend, record.channel_id, record.native_id, exc)
+        raise refuse(422, str(exc) or f"The backend rejected this {action}.") from exc
     except Exception as exc:
         log.exception("Message action failed backend=%s channel=%s message=%s", record.backend, record.channel_id, record.native_id)
         raise refuse(502, "Message action failed. Check bot logs for the backend error.") from exc

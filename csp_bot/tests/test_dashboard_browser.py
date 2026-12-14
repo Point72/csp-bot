@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chatom import Channel, Message, User
+from chatom.base.capabilities import BackendCapabilities, Capability
 from csp_gateway import MountPrincipalMiddleware, MountRestRoutes
 from csp_gateway.server.middleware.principals import ApiKey, Principal, PrincipalStore
 
@@ -123,6 +124,36 @@ def test_messages_load_more_filter_and_open_unrecorded():
             expect(page.get_by_role("columnheader", name="Message", exact=True)).to_be_hidden()
             bot._record_sent_message("slack", Message(channel=channel, content="fresh news"), Message(id="fresh", channel=channel))
             expect(rows).to_have_count(1, timeout=10000)
+    finally:
+        loop.close()
+
+
+def test_editor_says_why_the_backend_rejected_a_save():
+    bot = _admin_bot()
+    channel = Channel(id="S1")
+    bot._record_sent_message("symphony", Message(channel=channel, content="original"), Message(id="m1", channel=channel))
+    reason = 'Symphony rejected the message: Failed to parse MessageML: The element type "removed" must be terminated'
+    backend = MagicMock()
+    backend.capabilities = BackendCapabilities(capabilities=frozenset({Capability.DELETING, Capability.EDITING}))
+    backend.edit_message = AsyncMock(side_effect=ValueError(reason))
+    loop = asyncio.new_event_loop()
+    bot._connected_backends["symphony"] = (backend, loop)
+    try:
+        with _browser(bot) as (page, expect):
+            page.goto("/")
+            rows = page.locator("table").filter(has=page.get_by_role("columnheader", name="Message", exact=True)).locator("tbody tr")
+            expect(rows).to_have_count(1, timeout=15000)
+            rows.first.click()
+            expect(page.locator(".cm-content")).to_have_text("original")
+            page.locator(".cm-content").click()
+            page.keyboard.press("ControlOrMeta+a")
+            page.keyboard.type("<removed>")
+            page.get_by_role("button", name="Save").click()
+            expect(page.get_by_text(reason)).to_be_visible()
+            assert backend.edit_message.await_args.kwargs["content"] == "<removed>"
+            # Opening the message again clears the old failure
+            rows.first.click()
+            expect(page.get_by_text(reason)).to_have_count(0)
     finally:
         loop.close()
 
