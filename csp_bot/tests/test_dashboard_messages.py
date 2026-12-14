@@ -119,6 +119,25 @@ def test_edit_without_capability_is_409(client, ids, backend):
     assert client.patch(f"/api/v1/bot/messages/slack/{ids['svc-c1']}?token=svc-key", json={"content": "x"}).status_code == 409
 
 
+def test_edit_the_backend_rejects_is_422_with_its_reason(client, bot, ids, backend):
+    # chatom raises ValueError with Symphony's reason for MessageML such as `<removed>` that does not parse
+    reason = 'Symphony rejected the message: Failed to parse MessageML: The element type "removed" must be terminated'
+    backend.edit_message.side_effect = ValueError(reason)
+    response = client.patch(f"/api/v1/bot/messages/slack/{ids['svc-c1']}?token=svc-key", json={"content": "<removed>"})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == reason
+    assert client.get(f"/api/v1/bot/messages/slack/{ids['svc-c1']}?token=svc-key").json()["content"] == "full svc-c1 text"
+    bot.audit.flush()
+    assert [(e.action, e.allowed, e.detail) for e in bot.audit.entries() if e.ref == ids["svc-c1"]] == [("edit", False, reason)]
+
+
+def test_edit_the_backend_fails_is_502(client, ids, backend):
+    backend.edit_message.side_effect = RuntimeError("Failed to edit message: (500)")
+    response = client.patch(f"/api/v1/bot/messages/slack/{ids['svc-c1']}?token=svc-key", json={"content": "x"})
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Message action failed. Check bot logs for the backend error."
+
+
 def test_delete_audited(client, bot, ids, backend):
     response = client.delete(f"/api/v1/bot/messages/slack/{ids['tim-c2']}?token=tim-key")
     assert response.status_code == 200, response.text

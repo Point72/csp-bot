@@ -184,6 +184,7 @@ def messages_page(api: str) -> Any:
     select = Sequence(
         SetField("bot_selected", item()),
         SetField("bot_detail", None),
+        SetField(RESULT, None),
         CallEndpoint("GET", item("url"), result="bot_detail", request=Request("bot-detail")),
         SetField("bot_edit_doc", field("bot_detail.body.content")),
         SetField("bot_edit_content", field("bot_detail.body.content")),
@@ -291,6 +292,8 @@ def messages_page(api: str) -> Any:
             when=all_(field("bot_detail.ok"), eq(field("bot_detail.body.content_source"), "")),
         ),
         editor,
+        # The toast gives only the status, so say why the backend refused a save or delete here
+        Show(WaCallout(variant="danger", size="small").compute("textContent", field(f"{RESULT}.body.detail")), when=_failed(RESULT)),
         element("small").text("Preview").style(opacity="0.7"),
         _preview(field("bot_preview.body.html")).style(flex="1", overflow="auto"),
         Row(
