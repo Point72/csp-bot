@@ -921,6 +921,7 @@ class Bot(GatewayModule):
             deps=self._deps,
             is_admin=cmd.is_admin,
             params=cmd.params,
+            target_positions=tuple(cmd.target_positions or ()),
         )
 
     @csp.node
@@ -1384,10 +1385,11 @@ class Bot(GatewayModule):
             if raw_args:
                 # The text stays as written; the tagged users are still the targets.
                 args, target_users, target_channel = tokens[1:], self._mentions_in_text_order(content, msg, filtered_mentions), ""
+                target_positions: list[int] = []
             else:
                 mapped = {user.id for user in placeholders.values()}
                 unmapped = [user for user in filtered_mentions if user.id not in mapped]
-                args, target_users, target_channel = self._parse_command_args(tokens[1:], unmapped, backend, placeholders)
+                args, target_users, target_channel, target_positions = self._parse_command_args(tokens[1:], unmapped, backend, placeholders)
 
             # Resolve channel name to ID if a target channel was specified
             target_channel_name = ""
@@ -1438,6 +1440,7 @@ class Bot(GatewayModule):
                 args=tuple(args),
                 source=source,
                 targets=targets,
+                target_positions=tuple(target_positions),
                 channel_id=target_channel,
                 channel_name=channel_name,
                 backend=backend,
@@ -1556,17 +1559,22 @@ class Bot(GatewayModule):
         mentions: list[User],
         backend: str,
         placeholders: dict[str, User] | None = None,
-    ) -> tuple[list[str], list[User], str]:
-        """Parse command arguments, extracting tagged users and channels."""
+    ) -> tuple[list[str], list[User], str, list[int]]:
+        """Parse command arguments, extracting tagged users and channels.
+
+        Returns the args, the tagged users, the target channel, and for each
+        tagged user the number of args written before it.
+        """
         args = []
         target_users = []
+        target_positions = []
         target_channel = ""
         skip_indices = set()
         placeholders = placeholders or {}
 
-        # For Symphony, we need special handling since mentions in the stripped
-        # text are names like "@Paine," but our mentions list has user IDs.
-        # We'll match @ tokens with mentions in order, and skip following name tokens.
+        # A Symphony mention without a placeholder reads as a name, such as
+        # "@Paine, Timothy", so match @ tokens with mentions in order and skip
+        # the tokens that spell the rest of that user's name.
         symphony_mention_iter = iter(mentions) if backend == "symphony" else None
 
         for i, token in enumerate(tokens):
@@ -1575,6 +1583,7 @@ class Bot(GatewayModule):
 
             if token.strip() in placeholders:
                 target_users.append(placeholders[token.strip()])
+                target_positions.append(len(args))
                 continue
 
             # Handle /channel, /room, !channel, or !room directive
@@ -1587,37 +1596,45 @@ class Bot(GatewayModule):
             # Check if token is a mention placeholder
             is_mention = False
 
-            # For Symphony: if token starts with @, it's a mention - match with next mention in list
-            # Also skip following tokens that look like they're part of the name (no @ prefix, no /)
             if backend == "symphony" and token.startswith("@") and symphony_mention_iter:
-                try:
-                    user = next(symphony_mention_iter)
+                user = next(symphony_mention_iter, None)
+                if user is not None:
                     target_users.append(user)
+                    target_positions.append(len(args))
                     is_mention = True
-                    # Skip following tokens that are likely part of the multi-word name
-                    # (they don't start with @ or / and aren't commands)
-                    j = i + 1
-                    while j < len(tokens):
-                        next_token = tokens[j]
-                        if next_token.startswith(("@", "/", "!")):
-                            break
-                        skip_indices.add(j)
-                        j += 1
-                except StopIteration:
-                    pass  # No more mentions to match
+                    skip_indices.update(range(i + 1, i + self._mention_token_count(tokens, i, user)))
 
             # For other backends: match by user ID
             if not is_mention:
                 for user in mentions:
                     if user.id in token or f"@{user.id}" == token:
                         target_users.append(user)
+                        target_positions.append(len(args))
                         is_mention = True
                         break
 
             if not is_mention:
                 args.append(token)
 
-        return args, target_users, target_channel
+        return args, target_users, target_channel, target_positions
+
+    @staticmethod
+    def _mention_token_count(tokens: list[str], index: int, user: User) -> int:
+        """Return how many tokens, starting at the @ token ``tokens[index]``, spell the name of ``user``.
+
+        The tokens must match the start of the name word for word, ignoring case.
+        Any other word is an argument, so the count is 1 when the name is unknown.
+        """
+        typed = [token.casefold() for token in tokens[index:]]
+        typed[0] = typed[0].removeprefix("@")
+        count = 1
+        for name in (user.display_name, user.name):
+            words = name.casefold().split()
+            matched = 0
+            while matched < min(len(words), len(typed)) and words[matched] == typed[matched]:
+                matched += 1
+            count = max(count, matched)
+        return count
 
     def _argument_error_reply(self, cmd: BotCommand, runner: Any, error: ArgumentError) -> Message:
         """Explain why the arguments were rejected, with the command's usage line."""

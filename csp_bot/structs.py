@@ -129,6 +129,9 @@ class BotCommand(GatewayStruct):
     targets: tuple[User, ...]
     """Users mentioned/tagged in the command."""
 
+    target_positions: tuple[int, ...] = ()
+    """For each target, the number of args written before it. Empty when unknown."""
+
     channel_id: str
     """Channel ID where the command was issued."""
 

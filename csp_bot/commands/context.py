@@ -43,6 +43,7 @@ class CommandContext(Generic[Deps]):
         command_name: The name of the command being executed.
         source: The user who invoked the command.
         targets: Users mentioned in the command arguments.
+        target_positions: For each target, the number of args written before it. Empty when unknown.
         channel: The channel where the command was issued.
         message: The original chatom Message.
         args: Parsed argument tokens (mentions stripped).
@@ -66,6 +67,7 @@ class CommandContext(Generic[Deps]):
         "message",
         "params",
         "source",
+        "target_positions",
         "targets",
     )
 
@@ -84,6 +86,7 @@ class CommandContext(Generic[Deps]):
         deps: Any = None,
         is_admin: bool = False,
         params: Any = None,
+        target_positions: tuple[int, ...] = (),
     ):
         self.command_name = command_name
         self.source = source
@@ -97,6 +100,7 @@ class CommandContext(Generic[Deps]):
         self.deps = deps
         self.is_admin = is_admin
         self.params = params
+        self.target_positions = target_positions
 
     @property
     def target(self) -> User | None:

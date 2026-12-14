@@ -516,7 +516,7 @@ class TestCommandArgumentParsing:
         tokens = ["@User", "/room", "TKP"]
         mentions = [User(id="user123", name="User")]
 
-        args, _targets, channel = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
+        args, _targets, channel, _positions = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
 
         assert channel == "TKP"
         assert "/room" not in args
@@ -527,7 +527,7 @@ class TestCommandArgumentParsing:
         tokens = ["@User", "/channel", "general"]
         mentions = [User(id="user123", name="User")]
 
-        args, _targets, channel = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
+        args, _targets, channel, _positions = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
 
         assert channel == "general"
         assert "/channel" not in args
@@ -538,7 +538,7 @@ class TestCommandArgumentParsing:
         tokens = ["@User", "!room", "TKP"]
         mentions = [User(id="user123", name="User")]
 
-        args, _targets, channel = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
+        args, _targets, channel, _positions = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
 
         assert channel == "TKP"
         assert "!room" not in args
@@ -548,7 +548,7 @@ class TestCommandArgumentParsing:
         tokens = ["@User", "!channel", "random"]
         mentions = [User(id="user123", name="User")]
 
-        args, _targets, channel = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
+        args, _targets, channel, _positions = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
 
         assert channel == "random"
         assert "!channel" not in args
@@ -558,7 +558,7 @@ class TestCommandArgumentParsing:
         tokens = ["arg1", "arg2", "arg3"]
         mentions = []
 
-        args, targets, channel = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
+        args, targets, channel, _positions = bot_with_symphony._parse_command_args(tokens, mentions, "slack")
 
         assert args == ["arg1", "arg2", "arg3"]
         assert channel == ""
@@ -570,13 +570,33 @@ class TestCommandArgumentParsing:
         tokens = ["@Paine,", "Timothy", "/room", "TKP"]
         mentions = [User(id="user123", name="Paine, Timothy")]
 
-        args, targets, channel = bot_with_symphony._parse_command_args(tokens, mentions, "symphony")
+        args, targets, channel, _positions = bot_with_symphony._parse_command_args(tokens, mentions, "symphony")
 
         assert channel == "TKP"
         assert len(targets) == 1
         assert targets[0].id == "user123"
         # Should not have "Timothy" in args (it's part of the name)
         assert "Timothy" not in args
+
+    @pytest.mark.parametrize("name", ["Tim Paine", "tim paine", "Tim Paine (Point72)"])
+    def test_symphony_mention_skips_only_the_name(self, bot_with_symphony, name):
+        tokens = ["@Tim", "Paine", "whats", "up", "/room", "TKP"]
+        mentions = [User(id="user123", display_name=name)]
+
+        args, targets, channel, positions = bot_with_symphony._parse_command_args(tokens, mentions, "symphony")
+
+        assert args == ["whats", "up"]
+        assert [user.id for user in targets] == ["user123"]
+        assert positions == [0]
+        assert channel == "TKP"
+
+    def test_symphony_mention_with_an_unknown_name_keeps_the_words_after_it(self, bot_with_symphony):
+        tokens = ["@tim", "paine", "whats", "up"]
+
+        args, targets, _channel, _positions = bot_with_symphony._parse_command_args(tokens, [User(id="user123")], "symphony")
+
+        assert args == ["paine", "whats", "up"]
+        assert [user.id for user in targets] == ["user123"]
 
 
 # Channel Resolution Tests
