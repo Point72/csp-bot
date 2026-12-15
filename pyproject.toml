@@ -12,7 +12,7 @@ authors = [
 description = "Reactive chat bot framework"
 readme = "README.md"
 license = { text = "Apache-2.0" }
-version = "2.2.0"
+version = "2.2.1"
 requires-python = ">=3.11"
 keywords = [
     "csp",
@@ -113,7 +113,7 @@ Repository = "https://github.com/Point72/csp-bot"
 Homepage = "https://github.com/Point72/csp-bot"
 
 [tool.bumpversion]
-current_version = "2.2.0"
+current_version = "2.2.1"
 commit = true
 tag = true
 commit_args = "-s"
