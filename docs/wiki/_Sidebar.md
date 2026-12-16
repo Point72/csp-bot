@@ -13,6 +13,7 @@ Notes for editors:
 - [Installation](Installation)
 - [Overview](Overview)
 - [Configuration](Configuration)
+- [Permissions](Permissions)
 - [Backends](Backends)
 - [Commands](Commands)
 - [Writing Commands](Writing-Commands)

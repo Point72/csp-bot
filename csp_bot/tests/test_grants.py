@@ -310,3 +310,154 @@ def test_within_scope_and_grants_naming():
     assert not grants.within_scope(["*"], lead)
     assert [g.subjects for g in grants.grants_naming("svc")] == [["svc", "group:ops"]]
     assert grants.grants_naming("nobody") == []
+
+
+def test_legacy_verbs_map_to_actions():
+    grant = Grant(subjects=["svc"], verbs=["post", "admin"], rooms=["*"])
+    assert grant.actions == ["room.post", "admin"]
+    assert grant.verbs == ["post", "admin"]
+    assert grant.effect == "allow"
+
+
+def test_legacy_verbs_round_trip():
+    grant = Grant.model_validate({"id": "g", "subjects": ["s"], "verbs": ["read"], "rooms": ["*"]})
+    dumped = grant.model_dump(mode="json")
+    assert dumped["actions"] == ["room.read"]
+    assert Grant.model_validate(dumped) == grant
+
+
+def test_verbs_and_actions_together_rejected():
+    with pytest.raises(ValidationError, match="g1"):
+        Grant(id="g1", subjects=["s"], verbs=["read"], actions=["room.read"])
+
+
+def test_rooms_default_star():
+    assert Grant(subjects=["*"], actions=["bot.use"]).rooms == ["*"]
+
+
+@pytest.mark.parametrize(
+    "selector",
+    ["room.post", "admin", "bot.use", "bot.admin", "command.ask.run", "command.ask.admin", "command.*.run", "room.*", "tier:read"],
+)
+def test_valid_selectors(selector):
+    assert Grant(subjects=["*"], actions=[selector]).actions == [selector]
+
+
+@pytest.mark.parametrize("selector", ["room.fly", "tier:root", "post", "command.ask", "nope.x"])
+def test_invalid_selectors(selector):
+    with pytest.raises(ValidationError):
+        Grant(subjects=["*"], actions=[selector])
+
+
+@pytest.mark.parametrize("subject", ["svc", "group:eng", "identity:alice", "slack:U1", "slack:*", "*", "access:slack"])
+def test_valid_subjects(subject):
+    assert Grant(subjects=[subject], actions=["bot.use"]).subjects == [subject]
+
+
+@pytest.mark.parametrize("subject", ["group:", "slack:", ":U1", "access:*"])
+def test_invalid_subjects(subject):
+    with pytest.raises(ValidationError):
+        Grant(subjects=[subject], actions=["bot.use"])
+
+
+@pytest.mark.parametrize("selector", ["admin", "bot.admin", "command.ask.admin", "command.*.admin", "tier:admin"])
+def test_deny_admin_rejected(selector):
+    with pytest.raises(ValidationError, match="admins are exempt from deny"):
+        Grant(effect="deny", subjects=["*"], actions=[selector])
+
+
+def _allow(subjects, actions, rooms=("*",), effect="allow"):
+    return Grant(subjects=list(subjects), actions=list(actions), rooms=list(rooms), effect=effect)
+
+
+def test_deny_beats_allow():
+    grants = _store(_allow(["*"], ["command.ask.run"]), _allow(["slack:U1"], ["command.ask.run"], effect="deny"))
+    assert not grants.allows({"slack:U1", "*"}, "command.ask.run", "slack", "C1")
+    assert grants.allows({"slack:U2", "*"}, "command.ask.run", "slack", "C1")
+
+
+def test_admin_exempt_from_deny():
+    grants = _store(
+        _allow(["*"], ["command.ask.run"]),
+        _allow(["slack:U1"], ["command.ask.run"], effect="deny"),
+        _allow(["slack:U1"], ["command.ask.admin"]),
+    )
+    assert grants.allows({"slack:U1", "*"}, "command.ask.run", "slack", "C1")
+
+
+def test_bot_admin_implies_commands_and_bot_use():
+    grants = _store(_allow(["a"], ["bot.admin"]))
+    assert grants.allows({"a"}, "command.ask.run", "slack", "C1")
+    assert grants.allows({"a"}, "command.ask.admin", "slack", "C1")
+    assert grants.allows({"a"}, "bot.use", "slack", "C1")
+
+
+def test_command_admin_implies_bot_use():
+    grants = _store(_allow(["a"], ["command.ask.admin"]))
+    assert grants.allows({"a"}, "bot.use", "slack", "C1")
+    assert not grants.allows({"a"}, "command.other.run", "slack", "C1")
+
+
+def test_room_admin_not_bot_admin():
+    grants = _store(_allow(["a"], ["admin"]))
+    assert grants.allows({"a"}, "room.post", "slack", "C1")
+    assert not grants.allows({"a"}, "bot.use", "slack", "C1")
+    assert not grants.allows({"a"}, "command.x.run", "slack", "C1")
+
+
+def test_bot_admin_not_room_admin():
+    grants = _store(_allow(["a"], ["bot.admin"]))
+    assert not grants.allows({"a"}, "room.post", "slack", "C1")
+    assert not grants.within_scope(["*"], Principal(id="a"))
+
+
+def test_edit_any_implies_own():
+    grants = _store(_allow(["a"], ["room.edit:any"]))
+    assert grants.allows({"a"}, "room.edit:own", "slack", "C1")
+
+
+def test_glob_selector():
+    grants = _store(_allow(["a"], ["command.*.run"]))
+    assert grants.allows({"a"}, "command.ask.run", "slack", "C1")
+    assert not grants.allows({"a"}, "command.ask.admin", "slack", "C1")
+
+
+def test_tier_selector():
+    grants = _store(_allow(["a"], ["tier:read"]))
+    grants.set_command_tiers({"ask": "read", "deploy": "write"})
+    assert grants.allows({"a"}, "command.ask.run", "slack", "C1")
+    assert grants.allows({"a"}, "room.read", "slack", "C1")
+    assert not grants.allows({"a"}, "command.deploy.run", "slack", "C1")
+    assert not grants.allows({"a"}, "room.post", "slack", "C1")
+
+
+def test_command_grant_room_scoped():
+    grants = _store(_allow(["*"], ["command.ask.run"], rooms=["slack:C1*"]))
+    assert grants.allows({"*"}, "command.ask.run", "slack", "C12")
+    assert not grants.allows({"*"}, "command.ask.run", "slack", "D9")
+
+
+def test_derived_grants_evaluated_but_not_listed_or_removable():
+    grants = _store()
+    derived = _allow(["*"], ["bot.use"])
+    grants.set_derived([derived])
+    assert grants.allows({"*"}, "bot.use", "slack", "C1")
+    assert derived not in grants.grants()
+    assert grants.is_configured(derived.id)
+    with pytest.raises(PermissionError, match="/perms"):
+        grants.remove(derived.id, by=Principal(id="x"))
+    grants.set_derived([])
+    assert not grants.allows({"*"}, "bot.use", "slack", "C1")
+
+
+def test_deny_ignored_for_delegation():
+    grants = _store(_allow(["lead"], ["admin"]), _allow(["lead"], ["room.post"], effect="deny"))
+    assert grants.within_scope(["*"], Principal(id="lead"))
+    assert not _store(Grant(subjects=["lead"], actions=["room.post"], effect="deny")).within_scope(["*"], Principal(id="lead"))
+
+
+def test_subjects_for_account():
+    grants = _store()
+    assert grants.subjects_for_account("slack", "U1", "alice", True) == {"slack:U1", "slack:*", "*", "identity:alice", "access:slack"}
+    assert grants.subjects_for_account("slack", "U1", None, False) == {"slack:U1", "slack:*", "*"}
+    assert grants.subjects_for_account("slack", "", "alice", True) == set()

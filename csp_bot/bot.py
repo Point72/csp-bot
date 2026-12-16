@@ -122,6 +122,9 @@ class Bot(GatewayModule):
     _audit: AuditLog = PrivateAttr()
     _grants: GrantStore = PrivateAttr()
     _stored_permissions: Permissions = PrivateAttr(default_factory=Permissions)
+    # What the grants translated from the permissions were built from
+    _derived_from: tuple | None = PrivateAttr(default=None)
+    _derived_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _stored_identities: dict[str, LinkedIdentity] = PrivateAttr(default_factory=dict)
     _identities: IdentityMapper = PrivateAttr(default_factory=IdentityMapper)
     _emails: dict[tuple[str, str], tuple[str, float]] = PrivateAttr(default_factory=dict)
@@ -181,6 +184,7 @@ class Bot(GatewayModule):
         self._grants = GrantStore(self.config.grants, self.config.principal_links, store=state_store, audit=self._audit)
         stored = state_store.get(self._PERMISSIONS_NAMESPACE, self._PERMISSIONS_KEY)
         self._stored_permissions = Permissions.model_validate(stored) if stored else Permissions()
+        self._derived_from = None
         stored = state_store.get(self._PERMISSIONS_NAMESPACE, self._IDENTITIES_KEY) or {}
         self._stored_identities = {name: LinkedIdentity.model_validate({**value, "name": name}) for name, value in stored.items()}
         self._rebuild_identities()
@@ -223,6 +227,31 @@ class Bot(GatewayModule):
             raise RuntimeError("No state store is configured.")
         self._state_store.put(self._PERMISSIONS_NAMESPACE, self._PERMISSIONS_KEY, stored.model_dump(mode="json"))
         self._stored_permissions = stored
+
+    def _refresh_permission_grants(self) -> None:
+        """Rebuild the grants translated from the permissions when they, the commands, or the backends have changed."""
+        # Read and install under one lock, so a slower rebuild cannot replace a newer one
+        with self._derived_lock:
+            permissions = self.permissions()
+            runners = dict(self._commands)
+            commands = {name: bool(getattr(runner, "admin", False)) for name, runner in runners.items()}
+            backends = {backend: bool(config.user_access_channels) for backend, config in self._configs.items()}
+            if self._derived_from is not None and self._derived_from == (permissions, commands, backends):
+                return
+            tiers = {name: "admin" if admin else getattr(runners[name], "tier", "read") for name, admin in commands.items()}
+            self._grants.set_derived(permissions.to_grants(commands, backends), tiers)
+            self._derived_from = (permissions.model_copy(deep=True), commands, backends)
+
+    def may(self, backend: str, user_id: str, action: str, channel_id: str = "", user: User | None = None, access_member: bool = False) -> bool:
+        """Whether a chat user may take the action in the channel."""
+        self._refresh_permission_grants()
+        identity = self._identity_for(backend, user_id, user) if user_id else None
+        name = identity.name if identity is not None and identity.name else None
+        return self._grants.allows(self._grants.subjects_for_account(backend, user_id, name, access_member), action, backend, channel_id)
+
+    def is_admin(self, backend: str, user_id: str, scope: str = "", channel_id: str = "", user: User | None = None) -> bool:
+        """Whether a chat user is a bot admin, or an admin of the command `scope`."""
+        return self.may(backend, user_id, f"command.{scope}.admin" if scope else "bot.admin", channel_id, user)
 
     @property
     def grants(self) -> GrantStore:
@@ -299,12 +328,13 @@ class Bot(GatewayModule):
         self._emails[(backend, user_id)] = (email, time.monotonic() + self._EMAIL_CACHE_SECONDS)
         return email
 
-    def _may_run(self, backend: str, user_id: str, command_name: str, command_runner: Any) -> bool:
-        permissions, principals = self.permissions(), self.principals(backend, user_id)
+    def _may_run(self, backend: str, user_id: str, command_name: str, command_runner: Any, channel_id: str = "") -> bool:
         # Command admins manage their own command through /perms.
         if isinstance(command_runner, PermsCommand):
-            return permissions.administers_any(principals)
-        return permissions.may_run(principals, command_name, getattr(command_runner, "admin", False))
+            return self.is_admin(backend, user_id, channel_id=channel_id) or any(
+                self.is_admin(backend, user_id, name, channel_id) for name in self._commands
+            )
+        return self.may(backend, user_id, f"command.{command_name}.run", channel_id)
 
     def connect(self, channels: GatewayChannels) -> None:
         """Connect to configured backends and set up message processing.
@@ -1298,10 +1328,10 @@ class Bot(GatewayModule):
         if config and config.user_access_channels:
             with self._lock:
                 access_channel_member = author_id in self._authorized_users.get(backend, set())
-        return self.permissions().may_use_bot(self.principals(backend, author_id, msg.author), access_channel_member)
+        return self.may(backend, author_id, "bot.use", msg.channel_id or "", msg.author, bool(access_channel_member))
 
-    def _is_command_admin(self, command_name: str, backend: str, user_id: str) -> bool:
-        return self.permissions().is_admin(self.principals(backend, user_id), command_name)
+    def _is_command_admin(self, command_name: str, backend: str, user_id: str, channel_id: str = "") -> bool:
+        return self.is_admin(backend, user_id, command_name, channel_id)
 
     def _extract_commands(
         self,
@@ -1760,7 +1790,9 @@ class Bot(GatewayModule):
     def _prepare_command(self, cmd: BotCommand, *, now: datetime | None = None) -> BotCommand | None:
         runner = self._commands[cmd.command]
         origin = cmd.message.channel_id if cmd.message and cmd.message.channel_id else cmd.channel_id
-        if not self._may_run(cmd.backend, cmd.source.id, cmd.command, runner) or (getattr(runner, "admin", False) and cmd.channel_id != origin):
+        if not self._may_run(cmd.backend, cmd.source.id, cmd.command, runner, origin) or (
+            getattr(runner, "admin", False) and cmd.channel_id != origin
+        ):
             return cmd
         cmd.execution_error = self._burst_error(cmd, now)
         if cmd.execution_error is not None:
@@ -1780,11 +1812,11 @@ class Bot(GatewayModule):
             return None
 
         origin = cmd.message.channel_id if cmd.message and cmd.message.channel_id else cmd.channel_id
-        if not self._may_run(cmd.backend, cmd.source.id, cmd.command, command_runner):
+        if not self._may_run(cmd.backend, cmd.source.id, cmd.command, command_runner, origin):
             log.warning("Command access denied command=%s backend=%s user=%s", cmd.command, cmd.backend, cmd.source.id)
             content = "Admin access required." if getattr(command_runner, "admin", False) else f"You are not allowed to use /{cmd.command}."
             return [Message(content=content, channel=Channel(id=origin), backend=cmd.backend, metadata={"backend": cmd.backend})]
-        cmd.is_admin = self._is_command_admin(cmd.command, cmd.backend, cmd.source.id)
+        cmd.is_admin = self._is_command_admin(cmd.command, cmd.backend, cmd.source.id, origin)
         if getattr(command_runner, "admin", False):
             if cmd.channel_id != origin:
                 log.warning("Management redirect denied command=%s backend=%s user=%s", cmd.command, cmd.backend, cmd.source.id)
@@ -1816,7 +1848,11 @@ class Bot(GatewayModule):
         try:
             if isinstance(command_runner, BaseCommand):
                 if isinstance(command_runner, HelpCommand):
-                    responses = command_runner.execute(cmd, MappingProxyType(self._commands), self._may_run)
+                    responses = command_runner.execute(
+                        cmd,
+                        MappingProxyType(self._commands),
+                        lambda backend, user_id, name, runner: self._may_run(backend, user_id, name, runner, origin),
+                    )
                 elif isinstance(command_runner, ScheduleCommand):
                     responses = command_runner.execute(cmd, now=now)
                 else:

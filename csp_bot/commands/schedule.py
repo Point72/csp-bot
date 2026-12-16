@@ -102,9 +102,9 @@ class ScheduleCommand(ReplyCommand):
             runner = self._bot._commands[name]
             if isinstance(runner, ScheduleCommand):
                 raise TypeError("Nested scheduling commands are not supported")
-            if not self._bot._may_run(command.backend, command.source.id, name, runner):
-                raise ValueError("Admin access required" if getattr(runner, "admin", False) else f"You are not allowed to use /{name}")
             origin = command.message.channel_id if command.message and command.message.channel_id else command.channel_id
+            if not self._bot._may_run(command.backend, command.source.id, name, runner, origin):
+                raise ValueError("Admin access required" if getattr(runner, "admin", False) else f"You are not allowed to use /{name}")
             mentions = list(command.message.mentions) if command.message else list(command.targets)
             inner = self._bot._extract_commands(command.message, command.backend, origin, parts[1], mentions, prepare=False)
             if not isinstance(inner, BotCommand):
