@@ -13,11 +13,14 @@ A permission entry names a person or an account:
 - a :class:`chatom.LinkedIdentity`, an inline person with several accounts.
 """
 
+from collections.abc import Mapping
 from typing import Literal
 
 from ccflow import BaseModel
 from chatom import Account, LinkedIdentity
 from pydantic import Field
+
+from csp_bot.grants import Grant
 
 __all__ = ("CommandPermissions", "Entry", "Permissions", "entry_keys")
 
@@ -34,6 +37,12 @@ def entry_keys(entry: Entry) -> set[str]:
     if isinstance(entry, LinkedIdentity):
         return {str(ref) for ref in entry.refs} | ({entry.name} if entry.name else set())
     return {entry}
+
+
+def _subjects(entries: list[Entry]) -> list[str]:
+    """Grant subjects for permission entries: accounts as they are, identity names as `identity:<name>`."""
+    keys = sorted({key for entry in entries for key in entry_keys(entry)})
+    return [key if ":" in key else f"identity:{key}" for key in keys]
 
 
 class CommandPermissions(BaseModel):
@@ -111,3 +120,37 @@ class Permissions(CommandPermissions):
             return False
         allowed = scope.keys("allowed")
         return not allowed or bool(principals & allowed)
+
+    def to_grants(self, commands: Mapping[str, bool], backends: Mapping[str, bool]) -> list[Grant]:
+        """The grants that decide what these permissions decide.
+
+        `commands` maps each registered command to whether it is admin-only, and
+        `backends` maps each backend to whether it has user access channels.
+        """
+        grants = []
+
+        def add(grant_id: str, entries: list[str], actions: list[str], effect: str = "allow", rooms: list[str] | None = None) -> None:
+            if entries:
+                grants.append(Grant(id=grant_id, effect=effect, subjects=entries, actions=actions, rooms=rooms or ["*"]))
+
+        add("permissions:bot:admins", _subjects(self.admins), ["bot.admin"])
+        add("permissions:bot:denied", _subjects(self.denied), ["bot.use", "command.*.run"], effect="deny")
+        if self.allowed:
+            add("permissions:bot:allowed", _subjects(self.allowed), ["bot.use"])
+        else:
+            open_rooms = [f"{backend}:*" for backend, restricted in backends.items() if not restricted]
+            if not any(backends.values()):
+                open_rooms = ["*"]
+            if open_rooms:
+                add("permissions:bot:open", ["*"], ["bot.use"], rooms=open_rooms)
+        for backend, restricted in backends.items():
+            if restricted:
+                add(f"permissions:bot:access:{backend}", [f"access:{backend}"], ["bot.use"], rooms=[f"{backend}:*"])
+        for name, scope in self.commands.items():
+            add(f"permissions:{name}:admins", _subjects(scope.admins), [f"command.{name}.admin"])
+            add(f"permissions:{name}:denied", _subjects(scope.denied), [f"command.{name}.run"], effect="deny")
+        for name, admin_only in commands.items():
+            if not admin_only:
+                allowed = self.scope(name).allowed
+                add(f"permissions:{name}:allowed", _subjects(allowed) if allowed else ["*"], [f"command.{name}.run"])
+        return grants

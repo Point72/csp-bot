@@ -16,28 +16,47 @@ Grants in configuration are fixed. Grants and identity links made at runtime
 live in the bot's state store, on top of them.
 """
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from threading import Lock, Thread
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from ccflow import BaseModel
 from csp_gateway.server.middleware.principals import Principal
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from csp_bot.audit import AuditEntry, AuditLog
 from csp_bot.persistence import StateStore
 
-__all__ = ("BotVerb", "Grant", "GrantStore")
+__all__ = ("LEGACY_VERBS", "ROOM_ACTIONS", "BotVerb", "Grant", "GrantStore", "Tier")
 
 BotVerb = Literal["read", "post", "stage", "approve", "edit:own", "delete:own", "edit:any", "delete:any", "admin"]
 
-# Verbs that also allow others, besides admin, which allows everything
-_IMPLIES: dict[str, set[str]] = {"edit:any": {"edit:own"}, "delete:any": {"delete:own"}}
+Tier = Literal["read", "write", "admin"]
+
+ROOM_ACTIONS: dict[str, Tier] = {
+    "room.read": "read",
+    "room.post": "write",
+    "room.stage": "write",
+    "room.edit:own": "write",
+    "room.delete:own": "write",
+    "room.approve": "admin",
+    "room.edit:any": "admin",
+    "room.delete:any": "admin",
+}
+
+# The action each verb of earlier configurations names
+LEGACY_VERBS: dict[str, str] = {verb: "admin" if verb == "admin" else f"room.{verb}" for verb in BotVerb.__args__}
+
+# Actions that also allow others, besides the admin actions
+_IMPLIES: dict[str, set[str]] = {"room.edit:any": {"room.edit:own"}, "room.delete:any": {"room.delete:own"}}
 
 _GLOB_CHARS = set("*?[")
+_COMMAND_ACTION = re.compile(r"^command\.[^.\s]+\.(run|admin)$")
+_RESERVED_SUBJECT_KINDS = {"group", "identity", "access"}
 
 
 def _split(pattern: str) -> tuple[str, str]:
@@ -62,13 +81,80 @@ def _within(pattern: str, admin_pattern: str) -> bool:
     return admin_room == "*" or admin_room == room or (not _is_glob(room) and fnmatchcase(room, admin_room))
 
 
+def _implying(action: str) -> set[str]:
+    """The admin actions that allow `action`, even where it is denied."""
+    if action == "admin" or action.startswith("room."):
+        return {"admin"}
+    if action.startswith("bot."):
+        return {"bot.admin"}
+    if action.startswith("command."):
+        name = action.split(".")[1]
+        return {"bot.admin", f"command.{name}.admin"}
+    return set()
+
+
+def _room_selector(selector: str) -> bool:
+    """Whether a selector can only select room actions and `admin`."""
+    return selector == "admin" or selector in ROOM_ACTIONS or (_is_glob(selector) and selector.startswith("room."))
+
+
+def _valid_selector(selector: str) -> bool:
+    if selector in ("admin", "bot.use", "bot.admin") or selector in ROOM_ACTIONS or _COMMAND_ACTION.match(selector):
+        return True
+    if selector.startswith("tier:"):
+        return selector.removeprefix("tier:") in Tier.__args__
+    return _is_glob(selector) and selector.split(".", 1)[0] in ("bot", "room", "command")
+
+
+def _valid_subject(subject: str) -> bool:
+    if subject == "*" or ":" not in subject:
+        return bool(subject)
+    kind, rest = _split(subject)
+    if not kind or not rest or _is_glob(kind):
+        return False
+    return kind not in _RESERVED_SUBJECT_KINDS or not _is_glob(rest)
+
+
 class Grant(BaseModel):
-    """Verbs that subjects hold on rooms."""
+    """Actions that subjects are allowed, or denied, in rooms."""
 
     id: str = Field(default_factory=lambda: uuid4().hex, description="Identifies the grant, for removing it.")
-    subjects: list[str] = Field(description="Principal ids, `group:<name>`, or `identity:<name>`.")
-    verbs: list[BotVerb] = Field(description="What the subjects may do.")
-    rooms: list[str] = Field(description="Room patterns: `*`, `backend:*`, or `backend:<room>`, where `<room>` may be a glob.")
+    effect: Literal["allow", "deny"] = Field(default="allow", description="Whether the grant allows or denies its actions.")
+    subjects: list[str] = Field(
+        description="Principal ids, `group:<name>`, `identity:<name>`, `backend:user_id`, `backend:*`, `access:<backend>`, or `*`."
+    )
+    actions: list[str] = Field(description="Action names, globs over them, or `tier:<tier>`.")
+    rooms: list[str] = Field(
+        default_factory=lambda: ["*"], description="Room patterns: `*`, `backend:*`, or `backend:<room>`, where `<room>` may be a glob."
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_verbs(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or "verbs" not in data:
+            return data
+        if "actions" in data:
+            raise ValueError(f"Grant {data.get('id', '')} has both verbs and actions; use actions")
+        data = dict(data)
+        verbs = data.pop("verbs")
+        data["actions"] = [LEGACY_VERBS.get(verb, verb) for verb in verbs]
+        return data
+
+    @field_validator("subjects")
+    @classmethod
+    def _check_subjects(cls, subjects: list[str]) -> list[str]:
+        for subject in subjects:
+            if not _valid_subject(subject):
+                raise ValueError(f"Subject {subject!r} is not a principal id, `kind:<name>`, `backend:user_id`, `backend:*`, or `*`")
+        return subjects
+
+    @field_validator("actions")
+    @classmethod
+    def _check_actions(cls, actions: list[str]) -> list[str]:
+        for selector in actions:
+            if not _valid_selector(selector):
+                raise ValueError(f"Action {selector!r} is not a known action, a glob over bot., room., or command. actions, or tier:<tier>")
+        return actions
 
     @field_validator("rooms")
     @classmethod
@@ -80,6 +166,19 @@ class Grant(BaseModel):
             if ":" not in pattern or not backend or not room or _is_glob(backend):
                 raise ValueError(f"Room {pattern!r} must be '*', 'backend:*', or 'backend:<room>'")
         return rooms
+
+    @model_validator(mode="after")
+    def _check_deny(self) -> "Grant":
+        if self.effect == "deny":
+            admin = [selector for selector in self.actions if selector in ("admin", "tier:admin") or selector.endswith(".admin")]
+            if admin:
+                raise ValueError(f"Grant {self.id} denies {', '.join(admin)}, but admins are exempt from deny")
+        return self
+
+    @property
+    def verbs(self) -> list[str]:
+        """The actions, with the `room.` prefix removed, as earlier configurations named them."""
+        return [action.removeprefix("room.") for action in self.actions]
 
 
 class GrantStore:
@@ -96,6 +195,8 @@ class GrantStore:
         self._audit = audit
         self._lock = Lock()
         self._runtime: dict[str, Grant] = {}
+        self._derived: list[Grant] = []
+        self._command_tiers: dict[str, Tier] = {}
         self._runtime_links: dict[str, str] = {}
         self._resolved: dict[tuple[str, str], str] = {}
         self._resolver: Callable[[str, str], str | None] | None = None
@@ -109,8 +210,36 @@ class GrantStore:
         self._listeners.append(callback)
 
     def grants(self) -> list[Grant]:
+        """Grants from configuration and those added at runtime; grants translated from permissions are shown through /perms."""
         with self._lock:
             return self._fixed + list(self._runtime.values())
+
+    def _evaluated(self) -> list[Grant]:
+        with self._lock:
+            return self._fixed + self._derived + list(self._runtime.values())
+
+    def set_derived(self, grants: list[Grant], command_tiers: Mapping[str, Tier] | None = None) -> None:
+        """Replace the grants translated from the bot's permissions, and the command tiers with them when given."""
+        with self._lock:
+            self._derived = list(grants)
+            if command_tiers is not None:
+                self._command_tiers = dict(command_tiers)
+
+    def set_command_tiers(self, tiers: Mapping[str, Tier]) -> None:
+        """Set the tier of each command's `run` action, for `tier:` selectors."""
+        with self._lock:
+            self._command_tiers = dict(tiers)
+
+    def subjects_for_account(self, backend: str, user_id: str, identity: str | None, access_member: bool) -> set[str]:
+        """The subjects a chat account matches: the account, its backend, its identity, access channel membership, and `*`."""
+        if not user_id:
+            return set()
+        subjects = {f"{backend}:{user_id}", f"{backend}:*", "*"}
+        if identity:
+            subjects.add(f"identity:{identity}")
+        if access_member:
+            subjects.add(f"access:{backend}")
+        return subjects
 
     def subjects_for(self, principal: Principal) -> set[str]:
         """The subjects a principal matches: its id, its groups, and its linked identity."""
@@ -126,11 +255,64 @@ class GrantStore:
             links = {**self._fixed_links, **self._runtime_links}
         return next((principal_id for principal_id, name in links.items() if name == identity), None)
 
-    def allows(self, subjects: set[str], verb: BotVerb, backend: str, channel_id: str) -> bool:
-        return any(self._room_matches(pattern, backend, channel_id) for pattern in self._rooms_with(subjects, verb))
+    def allows(self, subjects: set[str], action: str, backend: str, channel_id: str) -> bool:
+        """Whether the subjects may take the action in the room.
+
+        An admin of the action is allowed even when denied; otherwise a deny wins over any allow.
+        `action` may also be a verb of earlier configurations, such as `post`.
+        """
+        action = LEGACY_VERBS.get(action, action)
+        matching = [
+            grant
+            for grant in self._evaluated()
+            if subjects & set(grant.subjects) and any(self._room_matches(pattern, backend, channel_id) for pattern in grant.rooms)
+        ]
+        allows = [grant for grant in matching if grant.effect == "allow"]
+        implying = _implying(action)
+        if any(self._grants_admin(grant, action, implying) for grant in allows):
+            return True
+        if any(self._selects_any(grant, {action}) for grant in matching if grant.effect == "deny"):
+            return False
+        implied_by = {action} | {wider for wider, narrower in _IMPLIES.items() if action in narrower}
+        return any(self._selects_any(grant, implied_by) for grant in allows)
+
+    def _grants_admin(self, grant: Grant, action: str, implying: set[str]) -> bool:
+        if self._selects_any(grant, implying):
+            return True
+        # Any command admin may use the bot
+        return action == "bot.use" and any(selector.startswith("command.") and selector.endswith(".admin") for selector in grant.actions)
+
+    def _selects_any(self, grant: Grant, actions: set[str]) -> bool:
+        return any(self._selects(selector, action) for selector in grant.actions for action in actions)
+
+    def _selects(self, selector: str, action: str) -> bool:
+        if selector == action:
+            return True
+        if selector.startswith("tier:"):
+            return self._tier(action) == selector.removeprefix("tier:")
+        return _is_glob(selector) and fnmatchcase(action, selector)
+
+    def _tier(self, action: str) -> Tier | None:
+        if action in ROOM_ACTIONS:
+            return ROOM_ACTIONS[action]
+        if action == "bot.use":
+            return "read"
+        if action in ("admin", "bot.admin") or action.endswith(".admin"):
+            return "admin"
+        if action.startswith("command.") and action.endswith(".run"):
+            with self._lock:
+                return self._command_tiers.get(action.removeprefix("command.").removesuffix(".run"))
+        return None
 
     def add(self, grant: Grant, by: Principal) -> Grant:
-        """Add a runtime grant. Raises PermissionError unless `by` administers every room in it, and ValueError if its id is taken."""
+        """Add a runtime grant. Raises PermissionError unless `by` administers every room in it, and ValueError if its id is taken.
+
+        Runtime grants give only room actions and `admin`: who may use the bot and its commands comes from configuration and /perms.
+        """
+        outside = [selector for selector in grant.actions if not _room_selector(selector)]
+        if outside:
+            self._record(by, "grant", grant.rooms, ref=grant.id, allowed=False)
+            raise PermissionError(f"Runtime grants may only give room actions and admin, not {', '.join(outside)}")
         self._check_admin(by, grant.rooms, "grant", grant.id)
         with self._lock:
             if grant.id in self._fixed_ids or grant.id in self._runtime:
@@ -146,7 +328,12 @@ class GrantStore:
         return grant
 
     def remove(self, grant_id: str, by: Principal) -> None:
-        """Remove a runtime grant. Raises PermissionError for config grants, or unless `by` administers its rooms."""
+        """Remove a runtime grant. Raises PermissionError for config and permissions grants, or unless `by` administers its rooms."""
+        with self._lock:
+            derived = any(grant.id == grant_id for grant in self._derived)
+        if derived:
+            self._record(by, "revoke", ["*"], ref=grant_id, allowed=False)
+            raise PermissionError(f"Grant {grant_id} comes from permissions; change it with /perms")
         if grant_id in self._fixed_ids:
             self._record(by, "revoke", ["*"], ref=grant_id, allowed=False)
             raise PermissionError("Grants from configuration cannot be removed")
@@ -221,8 +408,9 @@ class GrantStore:
         return fixed
 
     def is_configured(self, grant_id: str) -> bool:
-        """Whether a grant comes from configuration, so it cannot be removed at runtime."""
-        return grant_id in self._fixed_ids
+        """Whether a grant comes from configuration or permissions, so it cannot be removed at runtime."""
+        with self._lock:
+            return grant_id in self._fixed_ids or any(grant.id == grant_id for grant in self._derived)
 
     def within_scope(self, rooms: list[str], by: Principal) -> bool:
         """Whether `by` administers every room pattern in `rooms`."""
@@ -275,12 +463,14 @@ class GrantStore:
         """The grants with a room pattern that matches the channel."""
         return [grant for grant in self.grants() if any(self._room_matches(pattern, backend, channel_id) for pattern in grant.rooms)]
 
-    def _rooms_with(self, subjects: set[str], verb: str) -> list[str]:
+    def _rooms_with(self, subjects: set[str], action: str) -> list[str]:
+        """Room patterns of the allow grants that give the subjects the action, directly or as its admin."""
+        action = LEGACY_VERBS.get(action, action)
+        actions = {action} | _implying(action)
         return [
             pattern
             for grant in self.grants()
-            if subjects & set(grant.subjects)
-            and (verb in grant.verbs or "admin" in grant.verbs or any(verb in _IMPLIES.get(v, ()) for v in grant.verbs))
+            if grant.effect == "allow" and subjects & set(grant.subjects) and self._selects_any(grant, actions)
             for pattern in grant.rooms
         ]
 
@@ -315,4 +505,4 @@ class GrantStore:
 
     @staticmethod
     def _describe(grant: Grant) -> str:
-        return f"subjects={','.join(grant.subjects)} verbs={','.join(grant.verbs)}"
+        return f"subjects={','.join(grant.subjects)} actions={','.join(grant.actions)}"

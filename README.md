@@ -252,6 +252,10 @@ Admins are checked first, then denied users, then allowed users. Bot-wide
 allowed users combine with the members of `user_access_channels`. `/help` lists
 only the commands a user may run.
 
+The bot turns these lists into grants, which can also allow or deny a command in
+some rooms only. See [Permissions](https://github.com/Point72/csp-bot/wiki/Permissions)
+for the grant model and how the lists translate.
+
 ```yaml
 modules:
   bot:

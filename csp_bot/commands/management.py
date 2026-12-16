@@ -170,6 +170,15 @@ class ManagementCommand(ReplyCommand):
             return False
         return self._bot._is_direct_message(msg, command.backend)
 
+    def _is_admin(self, command: BotCommand, scope: str = "") -> bool:
+        """Whether the caller is a bot admin, or an admin of the command `scope`."""
+        return self._bot.is_admin(command.backend, command.source.id, scope, command.channel_id, command.source)
+
+    def _admin_scopes(self, command: BotCommand) -> list[str]:
+        """The commands the caller administers, besides being a bot admin."""
+        names = set(self._bot.permissions().commands) | set(self._bot._commands)
+        return sorted(name for name in names if self._is_admin(command, name))
+
 
 class AdminCommand(ManagementCommand):
     """Management command that only a configured management administrator may run."""
@@ -194,10 +203,9 @@ class WhoamiCommand(ManagementCommand):
         return "/whoami"
 
     def execute(self, command: BotCommand) -> Message:
-        permissions = self._bot.permissions()
         principals = self._bot.principals(command.backend, command.source.id, command.source)
-        commands = sorted(name for name in permissions.commands if permissions.is_admin(principals, name))
-        if permissions.is_admin(principals):
+        commands = self._admin_scopes(command)
+        if self._is_admin(command):
             role = "admin"
         elif commands:
             role = "admin of " + ", ".join(f"/{name}" for name in commands)
@@ -433,16 +441,15 @@ class PermsCommand(ManagementCommand):
 
     def _list(self, command: BotCommand, name: str) -> str:
         permissions = self._bot.permissions()
-        principals = self._principals(command)
         if name:
             if name not in self._bot._commands:
                 return render_text(command, f"Unknown command: /{name}")
-            if not permissions.is_admin(principals, name):
+            if not self._is_admin(command, name):
                 return render_text(command, f"Only a bot admin or an admin of /{name} can view its permissions.")
             scopes = [name]
         else:
-            scopes = [""] if permissions.is_admin(principals) else []
-            scopes += sorted(name for name in permissions.commands if permissions.is_admin(principals, name))
+            scopes = [""] if self._is_admin(command) else []
+            scopes += [name for name in self._admin_scopes(command) if name in permissions.commands]
         lines = []
         for scope in scopes:
             merged, configured = permissions.scope(scope), self._bot.config.permissions.scope(scope)
@@ -465,7 +472,7 @@ class PermsCommand(ManagementCommand):
         if not entries:
             return render_text(command, f"Usage: {self.usage()}")
         permissions = self._bot.permissions()
-        if not permissions.is_admin(self._principals(command), scope):
+        if not self._is_admin(command, scope):
             who = f"a bot admin or an admin of /{scope}" if scope else "a bot admin"
             return render_text(command, f"Only {who} can change these permissions.")
         if self._bot._state_store is None:
@@ -498,7 +505,7 @@ class PermsCommand(ManagementCommand):
         return render_text(command, "\n".join(lines))
 
     def _list_identities(self, command: BotCommand) -> str:
-        if not self._bot.permissions().is_admin(self._principals(command)):
+        if not self._is_admin(command):
             return render_text(command, "Only a bot admin can view identities.")
         lines = []
         for identity in sorted(self._bot.identities().identities, key=lambda identity: identity.name):
@@ -514,7 +521,7 @@ class PermsCommand(ManagementCommand):
         if len(args) < 2 or ":" in args[1] or args[1].endswith("*"):
             return render_text(command, f"Usage: {self.usage()}")
         name, backend = args[1], command.backend
-        if not self._bot.permissions().is_admin(self._principals(command)):
+        if not self._is_admin(command):
             return render_text(command, "Only a bot admin can link accounts.")
         if self._bot._state_store is None:
             return render_text(command, "Linking accounts needs a configured state store.")
@@ -623,7 +630,7 @@ class LookupCommand(ManagementCommand):
         args = list(command.args)
         if len(args) < 2 or args[0] not in ("user", "room"):
             return render_text(command, f"Usage: {self.usage()}")
-        if not self._bot.permissions().is_admin(self._bot.principals(command.backend, command.source.id, command.source)):
+        if not self._is_admin(command):
             return render_text(command, "Only a bot admin can look up users and rooms.")
         log_channels = self._bot.config.management.log_channels.get(command.backend, set())
         if command.channel_id not in log_channels and not self._in_direct_message(command):
@@ -662,7 +669,13 @@ class LookupCommand(ManagementCommand):
         grants = self._bot.grants
         viewer = Principal(id=principal_id)
         shown = [grant for grant in grants.grants_covering(backend, channel_id) if grants.within_scope(grant.rooms, viewer)]
-        return "; ".join(f"{', '.join(grant.subjects)}: {', '.join(grant.verbs)} on {', '.join(grant.rooms)}" for grant in shown) or "none"
+        return (
+            "; ".join(
+                f"{', '.join(grant.subjects)}: {'deny ' if grant.effect == 'deny' else ''}{', '.join(grant.verbs)} on {', '.join(grant.rooms)}"
+                for grant in shown
+            )
+            or "none"
+        )
 
 
 def _table(command: BotCommand, title: str, rows: list[tuple[str, str]]) -> str:

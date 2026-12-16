@@ -5,7 +5,7 @@ Commands can leverage chatom's cross-platform features.
 """
 
 from abc import ABC, abstractmethod
-from typing import Union
+from typing import Literal, Union
 
 from ccflow import BaseModel
 from chatom import Message
@@ -39,6 +39,9 @@ class BaseCommand(ABC):
 
     admin: bool = False
     """Only management admins may run the command, and only they see it in /help."""
+
+    tier: Literal["read", "write", "admin"] = "read"
+    """How much running the command can change, for `tier:` grant selectors. Admin-only commands are `admin`."""
 
     aliases: tuple[str, ...] = ()
     """Other names that run the command, without the leading slash."""

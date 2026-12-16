@@ -218,7 +218,7 @@ def principal_json(principal: Principal, keys: list[ApiKey]) -> dict[str, Any]:
 
 
 def grant_json(grant: Grant, configured: bool) -> dict[str, Any]:
-    return {**grant.model_dump(mode="json"), "configured": configured}
+    return {**grant.model_dump(mode="json"), "verbs": grant.verbs, "configured": configured}
 
 
 def add_message_routes(router: APIRouter, dashboard: "BotDashboard") -> None:

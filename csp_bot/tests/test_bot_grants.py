@@ -162,3 +162,119 @@ def test_each_staged_message_gets_its_own_area(client, bot):
     staged = client.get("/api/v1/stage/messages_out?token=tim-key").json()
     assert second_id in staged
     assert first not in staged
+
+
+def _chat_bot(**config) -> Bot:
+    from csp_bot.commands.echo import EchoCommandModel
+
+    bot = Bot(config=BotConfig(**config))
+    bot.load_commands([EchoCommandModel()])
+    return bot
+
+
+def test_room_scoped_command_grant():
+    from csp_bot import Permissions
+    from csp_bot.permissions import CommandPermissions
+
+    bot = _chat_bot(
+        permissions=Permissions(commands={"echo": CommandPermissions(allowed=["slack:U9"])}),
+        grants=[Grant(subjects=["slack:U1"], actions=["command.echo.run"], rooms=["slack:C1"])],
+    )
+    assert bot._may_run("slack", "U1", "echo", bot._commands["echo"], channel_id="C1")
+    assert not bot._may_run("slack", "U1", "echo", bot._commands["echo"], channel_id="C2")
+    assert bot._may_run("slack", "U9", "echo", bot._commands["echo"], channel_id="C2")
+
+
+def test_empty_user_id_refused():
+    bot = _chat_bot()
+    assert not bot.may("slack", "", "bot.use")
+    assert bot.may("slack", "U1", "bot.use")
+
+
+def test_room_admin_identity_not_bot_admin():
+    alice = LinkedIdentity.model_validate({"refs": ["slack:U1"]})
+    bot = _chat_bot(identities={"alice": alice}, grants=[Grant(subjects=["identity:alice"], actions=["admin"], rooms=["*"])])
+    assert not bot.is_admin("slack", "U1")
+
+
+def test_perms_change_rebuilds_grants():
+    from csp_bot import InMemoryStateStore, Permissions
+
+    bot = _chat_bot()
+    bot.set_state_store(InMemoryStateStore())
+    assert bot.may("slack", "U1", "command.echo.run")
+    bot.save_permissions(Permissions(denied=["slack:U1"]))
+    assert not bot.may("slack", "U1", "command.echo.run")
+
+
+def test_runtime_grants_cannot_give_bot_or_command_actions():
+    from csp_bot.grants import GrantStore
+
+    store = GrantStore([Grant(subjects=["ra"], actions=["admin"], rooms=["slack:C1"])], {})
+    for actions in (["bot.admin"], ["command.*.admin"], ["command.echo.run"], ["tier:admin"], ["bot.*"]):
+        with pytest.raises(PermissionError, match="room actions"):
+            store.add(Grant(subjects=["slack:UX"], actions=actions, rooms=["slack:C1"]), by=Principal(id="ra"))
+    store.add(Grant(subjects=["svc"], actions=["room.post", "room.*", "admin"], rooms=["slack:C1"]), by=Principal(id="ra"))
+
+
+def test_help_and_schedule_check_the_room_they_are_sent_in():
+    from csp_bot import Permissions
+    from csp_bot.commands.help import HelpCommandModel
+    from csp_bot.permissions import CommandPermissions
+
+    bot = Bot(
+        config=BotConfig(
+            permissions=Permissions(commands={"echo": CommandPermissions(allowed=["slack:U9"])}),
+            grants=[Grant(subjects=["slack:U1"], actions=["command.echo.run"], rooms=["slack:C1"])],
+        )
+    )
+    from csp_bot.commands.echo import EchoCommandModel
+
+    bot.load_commands([HelpCommandModel(), EchoCommandModel()])
+
+    def listing(channel_id):
+        command = BotCommand.model_validate(
+            {
+                "command": "help",
+                "backend": "slack",
+                "channel_id": channel_id,
+                "channel_name": channel_id,
+                "source": User(id="U1"),
+                "message": Message(content="/help", channel=Channel(id=channel_id), author=User(id="U1")),
+            }
+        )
+        return bot._execute_command(command)[0].content
+
+    assert "echo" in listing("C1")
+    assert "echo" not in listing("C2")
+
+
+def test_refresh_does_not_install_stale_permissions():
+    import threading
+
+    from csp_bot import InMemoryStateStore, Permissions
+
+    bot = _chat_bot()
+    bot.set_state_store(InMemoryStateStore())
+    real = Bot.permissions
+    first = threading.Event()
+    other_done = threading.Event()
+
+    def slow_permissions(self):
+        stale = real(self)
+        if not first.is_set():
+            first.set()
+            other = threading.Thread(
+                target=lambda: (self.save_permissions(Permissions(denied=["slack:U1"])), self._refresh_permission_grants(), other_done.set())
+            )
+            other.start()
+            other_done.wait(0.5)
+        return stale
+
+    from unittest.mock import patch
+
+    with patch.object(Bot, "permissions", slow_permissions):
+        bot._refresh_permission_grants()
+        other_done.wait(2)
+    with patch.object(Bot, "_refresh_permission_grants", lambda self: None):
+        assert not bot.may("slack", "U1", "command.echo.run")

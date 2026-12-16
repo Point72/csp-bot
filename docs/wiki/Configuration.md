@@ -146,10 +146,10 @@ modules:
       allow_send_messages: true
       grants:
         - subjects: [tim]
-          verbs: [admin]
+          actions: [admin]
           rooms: ["*"]
         - subjects: [svc]
-          verbs: [post]
+          actions: [room.post]
           rooms: ["symphony:Deploys"]
   mount_principal_middleware:
     _target_: csp_gateway.MountPrincipalMiddleware
@@ -196,6 +196,8 @@ A grant's `subjects` name who it applies to:
 | `group:<name>`    | Every principal in that group                             |
 | `identity:<name>` | The principal linked to that csp-bot identity (see below) |
 
+Grants also decide who may use the bot and run its commands, with chat subjects such as `slack:U01234567`, deny grants, and `bot.` and `command.` actions; see [Permissions](Permissions).
+
 ### Rooms
 
 A room pattern is one of:
@@ -208,19 +210,21 @@ The backend part cannot be a glob.
 The bot looks up the channel id of each room name once it starts, and uses it only when the backend finds a room with exactly that name; otherwise it logs a warning.
 Grants are checked against the channel id a message is sent to, never against the channel name the message carries.
 
-### Verbs
+### Actions
 
-| Verb         | Allows                                                                             |
-| :----------- | :--------------------------------------------------------------------------------- |
-| `post`       | `POST /api/v1/send/messages_out` for the room                                      |
-| `stage`      | `POST /api/v1/stage/messages_out` for the room                                     |
-| `approve`    | Releasing or rejecting someone else's staged message for the room                  |
-| `read`       | Reading `messages_out` for the room, and its sent messages on the dashboard        |
-| `edit:own`   | Editing one's own sent messages for the room from the dashboard                    |
-| `edit:any`   | Editing anyone's sent messages for the room from the dashboard                     |
-| `delete:own` | Deleting one's own sent messages for the room from the dashboard                   |
-| `delete:any` | Deleting anyone's sent messages for the room from the dashboard                    |
-| `admin`      | Everything above, approving one's own staged message, and granting rooms it covers |
+| Action            | Allows                                                                             |
+| :---------------- | :--------------------------------------------------------------------------------- |
+| `room.post`       | `POST /api/v1/send/messages_out` for the room                                      |
+| `room.stage`      | `POST /api/v1/stage/messages_out` for the room                                     |
+| `room.approve`    | Releasing or rejecting someone else's staged message for the room                  |
+| `room.read`       | Reading `messages_out` for the room, and its sent messages on the dashboard        |
+| `room.edit:own`   | Editing one's own sent messages for the room from the dashboard                    |
+| `room.edit:any`   | Editing anyone's sent messages for the room from the dashboard                     |
+| `room.delete:own` | Deleting one's own sent messages for the room from the dashboard                   |
+| `room.delete:any` | Deleting anyone's sent messages for the room from the dashboard                    |
+| `admin`           | Everything above, approving one's own staged message, and granting rooms it covers |
+
+Earlier configurations wrote these as `verbs`, without the `room.` prefix, such as `verbs: [post]`; those still load.
 
 Chat `/messages edit` and `/messages delete` do not check these verbs.
 
@@ -229,6 +233,7 @@ A caller with `stage` but not `post` on a room gets a 403 from `/send` that poin
 
 Grants from configuration are fixed.
 Grants added at runtime are kept in the bot's state store, and only someone with `admin` on every room in a grant can add or remove it.
+They may only give `room.` actions and `admin`.
 
 ### Message owners
 
