@@ -797,6 +797,7 @@ class Bot(GatewayModule):
                 command._bot = self
             if AgentCommand is not None and isinstance(command, AgentCommand):
                 command._admin_authorizer = partial(self._is_command_admin, command_str)
+                command._tool_authorizer = partial(self._may_use_agent_tool, command_str)
                 command._message_callback = self._record_sent_message
 
             if not self._is_command_backend_compatible(command_str, runner, active_backends):
@@ -1332,6 +1333,9 @@ class Bot(GatewayModule):
 
     def _is_command_admin(self, command_name: str, backend: str, user_id: str, channel_id: str = "") -> bool:
         return self.is_admin(backend, user_id, command_name, channel_id)
+
+    def _may_use_agent_tool(self, command_name: str, backend: str, user_id: str, channel_id: str, tool: str) -> bool:
+        return self.may(backend, user_id, f"command.{command_name}.tool.{tool}", channel_id)
 
     def _extract_commands(
         self,
