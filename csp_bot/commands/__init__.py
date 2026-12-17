@@ -28,6 +28,7 @@ from .echo import EchoCommand, EchoCommandModel
 from .executor import execute_command_func
 from .framework import Command, CommandEntry, CommandModel, clear_registry, command, get_registered_commands
 from .help import HelpCommand, HelpCommandModel
+from .images import ImageConfig, ImageModelConfig, RendererConfig
 from .legacy import LegacyCommandAdapter
 from .management import (
     LinkCommand,
@@ -60,6 +61,8 @@ __all__ = (
     "EchoCommandModel",
     "HelpCommand",
     "HelpCommandModel",
+    "ImageConfig",
+    "ImageModelConfig",
     "LegacyCommandAdapter",
     "LinkCommand",
     "LinkCommandModel",
@@ -72,6 +75,7 @@ __all__ = (
     "NoResponseCommand",
     "PermsCommand",
     "PermsCommandModel",
+    "RendererConfig",
     "ReplyCommand",
     "ReplyToAllCommand",
     "ReplyToAuthorCommand",

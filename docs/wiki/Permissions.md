@@ -32,17 +32,18 @@ Someone with no user id matches nothing.
 
 ### Actions
 
-| Action                                             | Tier  | Allows                                                                                  |
-| :------------------------------------------------- | :---- | :-------------------------------------------------------------------------------------- |
-| `bot.use`                                          | read  | Talking to the bot at all                                                               |
-| `command.<name>.run`                               | read  | Running `/<name>`; a command can set a higher tier, and admin-only commands are `admin` |
-| `command.<name>.admin`                             | admin | Running `/<name>`, its admin features, and changing its permissions                     |
-| `bot.admin`                                        | admin | Every `bot.` and `command.` action                                                      |
-| `room.read`                                        | read  | Reading `messages_out` for the room, and its sent messages on the dashboard             |
-| `room.post`, `room.stage`                          | write | Sending, or staging, messages to the room over REST                                     |
-| `room.edit:own`, `room.delete:own`                 | write | Changing one's own sent messages from the dashboard                                     |
-| `room.approve`, `room.edit:any`, `room.delete:any` | admin | Releasing others' staged messages, changing anyone's sent messages                      |
-| `admin`                                            | admin | Every `room.` action, approving one's own staged message, and granting rooms it covers  |
+| Action                                             | Tier       | Allows                                                                                  |
+| :------------------------------------------------- | :--------- | :-------------------------------------------------------------------------------------- |
+| `bot.use`                                          | read       | Talking to the bot at all                                                               |
+| `command.<name>.run`                               | read       | Running `/<name>`; a command can set a higher tier, and admin-only commands are `admin` |
+| `command.<name>.admin`                             | admin      | Running `/<name>`, its admin features, and changing its permissions                     |
+| `command.<name>.tool.<tool>`                       | the tool's | Letting the agent of `/<name>` use the tool; see [Agent tools](#agent-tools)            |
+| `bot.admin`                                        | admin      | Every `bot.` and `command.` action                                                      |
+| `room.read`                                        | read       | Reading `messages_out` for the room, and its sent messages on the dashboard             |
+| `room.post`, `room.stage`                          | write      | Sending, or staging, messages to the room over REST                                     |
+| `room.edit:own`, `room.delete:own`                 | write      | Changing one's own sent messages from the dashboard                                     |
+| `room.approve`, `room.edit:any`, `room.delete:any` | admin      | Releasing others' staged messages, changing anyone's sent messages                      |
+| `admin`                                            | admin      | Every `room.` action, approving one's own staged message, and granting rooms it covers  |
 
 `room.edit:any` includes `room.edit:own`, and `room.delete:any` includes `room.delete:own`.
 Any command admin may also use the bot.
@@ -51,6 +52,29 @@ Any command admin may also use the bot.
 An `identity:` subject matches both a person's chat accounts and their REST principal, so if one action covered both, an admin of rooms over REST would become a bot admin in chat, and the other way round.
 
 Earlier configurations wrote `verbs: [post]`; those still load, as `actions: [room.post]`.
+
+### Agent tools
+
+An agent command such as `/ask` offers its model chat tools, such as `send_message`, `read_channel_history`, and `render_image`.
+Each tool is an action, `command.<name>.tool.<tool>`, checked when the command runs, in the room where it was typed.
+The agent is not offered tools the caller may not use.
+
+| Tools                                                                                                                                                                                            | Tier  |
+| :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---- |
+| `read_channel_history`, `search_messages`, `lookup_user`, `lookup_channel`, `get_channel_members`, `get_bot_info`, `get_presence`, `list_recent_attachments`, `download_attachment`, `read_file` | read  |
+| `delete_message`                                                                                                                                                                                 | admin |
+| every other tool                                                                                                                                                                                 | write |
+
+Whoever may run a command may also use its read and write tools.
+The admin tools need an admin of the command, or a grant that names them.
+A deny grant takes tools away; this one stops one account from drawing images with `/ask`:
+
+```yaml
+grants:
+  - effect: deny
+    subjects: ["slack:U07654321"]
+    actions: [command.ask.tool.render_image, command.ask.tool.generate_image]
+```
 
 ### Selectors
 

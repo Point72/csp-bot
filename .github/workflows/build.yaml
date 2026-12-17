@@ -52,6 +52,8 @@ jobs:
 
       - name: Test
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends graphviz imagemagick librsvg2-bin
           python -m playwright install --with-deps chromium
           make coverage
 

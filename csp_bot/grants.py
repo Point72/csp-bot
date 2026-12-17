@@ -31,7 +31,7 @@ from pydantic import Field, field_validator, model_validator
 from csp_bot.audit import AuditEntry, AuditLog
 from csp_bot.persistence import StateStore
 
-__all__ = ("LEGACY_VERBS", "ROOM_ACTIONS", "BotVerb", "Grant", "GrantStore", "Tier")
+__all__ = ("LEGACY_VERBS", "ROOM_ACTIONS", "BotVerb", "Grant", "GrantStore", "Tier", "agent_tool_tier")
 
 BotVerb = Literal["read", "post", "stage", "approve", "edit:own", "delete:own", "edit:any", "delete:any", "admin"]
 
@@ -54,9 +54,35 @@ LEGACY_VERBS: dict[str, str] = {verb: "admin" if verb == "admin" else f"room.{ve
 # Actions that also allow others, besides the admin actions
 _IMPLIES: dict[str, set[str]] = {"room.edit:any": {"room.edit:own"}, "room.delete:any": {"room.delete:own"}}
 
+# Agent tools that only read. delete_message is an admin tool, and every other tool,
+# including any a newer chatom adds, writes.
+_READ_TOOLS = frozenset(
+    {
+        "download_attachment",
+        "get_bot_info",
+        "get_channel_members",
+        "get_presence",
+        "list_recent_attachments",
+        "lookup_channel",
+        "lookup_user",
+        "read_channel_history",
+        "read_file",
+        "search_messages",
+    }
+)
+_ADMIN_TOOLS = frozenset({"delete_message"})
+
 _GLOB_CHARS = set("*?[")
-_COMMAND_ACTION = re.compile(r"^command\.[^.\s]+\.(run|admin)$")
+_COMMAND_ACTION = re.compile(r"^command\.[^.\s]+\.(run|admin|tool\.[A-Za-z0-9_]+)$")
+_TOOL_ACTION = re.compile(r"^command\.([^.\s]+)\.tool\.([A-Za-z0-9_]+)$")
 _RESERVED_SUBJECT_KINDS = {"group", "identity", "access"}
+
+
+def agent_tool_tier(tool: str) -> Tier:
+    """The tier of the action `command.<name>.tool.<tool>`."""
+    if tool in _ADMIN_TOOLS:
+        return "admin"
+    return "read" if tool in _READ_TOOLS else "write"
 
 
 def _split(pattern: str) -> tuple[str, str]:
@@ -274,6 +300,10 @@ class GrantStore:
         if any(self._selects_any(grant, {action}) for grant in matching if grant.effect == "deny"):
             return False
         implied_by = {action} | {wider for wider, narrower in _IMPLIES.items() if action in narrower}
+        # Running a command allows its agent tools, except the admin ones
+        tool = _TOOL_ACTION.match(action)
+        if tool is not None and agent_tool_tier(tool.group(2)) != "admin":
+            implied_by.add(f"command.{tool.group(1)}.run")
         return any(self._selects_any(grant, implied_by) for grant in allows)
 
     def _grants_admin(self, grant: Grant, action: str, implying: set[str]) -> bool:
@@ -297,6 +327,8 @@ class GrantStore:
             return ROOM_ACTIONS[action]
         if action == "bot.use":
             return "read"
+        if tool := _TOOL_ACTION.match(action):
+            return agent_tool_tier(tool.group(2))
         if action in ("admin", "bot.admin") or action.endswith(".admin"):
             return "admin"
         if action.startswith("command.") and action.endswith(".run"):

@@ -421,3 +421,51 @@ The Claude runtime exposes the invocation backend's Chatom MCP tools and the
 command's `mcp_servers`. It does not enable Claude Code's file, shell, or
 ambient project tools. Claude Agent SDK authentication is resolved by the SDK
 in the bot process environment.
+
+### Attach images
+
+An agent command can attach PNGs in two ways, set with `image`:
+
+- `model`: an image model behind an OpenAI-compatible images endpoint, used
+  by the `generate_image` tool for pictures.
+- `renderers`: local programs that draw a PNG from source the model writes,
+  used by the `render_image` tool for diagrams, flowcharts, and charts.
+
+```yaml
+gateway:
+  commands:
+  - _target_: my_bot.AskCommandModel
+    model_name: "github-copilot:<model>"
+    image:
+      model:
+        name: gpt-image-1
+        base_url_env: OPENAI_BASE_URL
+        api_key_env: OPENAI_API_KEY
+      renderers:
+      - kind: graphviz
+      - kind: imagemagick
+      - kind: svg
+        timeout: 5
+```
+
+| Renderer      | The model writes                 | Program                        |
+| ------------- | -------------------------------- | ------------------------------ |
+| `graphviz`    | Graphviz DOT                     | `dot`                          |
+| `imagemagick` | ImageMagick MVG drawing commands | `magick`, or `convert` for IM6 |
+| `svg`         | An SVG document                  | `rsvg-convert` (librsvg)       |
+
+The bot looks for each program on `PATH`, or at `executable` if it is set,
+and leaves out renderers whose program is missing. Each renderer also takes
+`timeout` (seconds, default 10), `max_source_chars`, `max_pixels`, and
+`max_output_bytes`.
+
+A render runs without a shell in an empty temporary directory, with a minimal
+environment. The bot refuses source that would read other files: Graphviz
+images, shape files, and font paths; MVG `image` primitives, `@file` text, and
+`url()` fills; and SVG entities and references outside the document.
+ImageMagick also runs under a policy that allows only the MVG and PNG coders.
+Graphviz has no sandbox of its own, so its source is first rewritten with
+`dot -Tcanon` and checked in that form.
+
+Without `image`, the agent has neither tool. [Grants](Permissions#agent-tools) decide who may use them. Under the Claude Agent SDK
+runtime, the same tools are part of its Chatom MCP server.

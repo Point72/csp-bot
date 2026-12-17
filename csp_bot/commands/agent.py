@@ -23,7 +23,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, cast
 
 from chatom import Channel, Message, User, mention_user_for_backend
 from chatom.backend import BackendBase
@@ -31,6 +31,7 @@ from chatom.format import Format, convert_format, get_format_for_backend
 from pydantic import BaseModel, Field
 
 from csp_bot.commands.base import BaseCommand, BaseCommandModel, ReplyCommand
+from csp_bot.commands.images import ImageConfig, build_renderers
 from csp_bot.commands.mcp import MCPServerConfig
 from csp_bot.persistence import InMemoryStateStore, StateStore
 from csp_bot.structs import BotCommand
@@ -411,7 +412,11 @@ class AgentCommand(ReplyCommand):
         if root_prompt is not None:
             self.root_prompt = root_prompt
         self.mcp_servers = [MCPServerConfig.model_validate(config) for config in kwargs.pop("mcp_servers", [])]
-        self._admin_authorizer: Callable[[str, str], bool] = lambda _backend, _user_id: False
+        self.image = ImageConfig.model_validate(kwargs.pop("image", None) or {})
+        self._image_renderers = build_renderers(self.image.renderers)
+        self._admin_authorizer: Callable[..., bool] = lambda _backend, _user_id, _channel_id="": False
+        # Set by the bot: whether (backend, user_id, channel_id, tool) may use the agent tool
+        self._tool_authorizer: Callable[[str, str, str, str], bool] | None = None
         self._message_callback: Callable[[str, Message, Message], None] | None = None
 
     @classmethod
@@ -471,20 +476,73 @@ class AgentCommand(ReplyCommand):
         (:attr:`max_tool_calls`) and optional per-tool caps
         (:attr:`per_tool_limits`) to guard against runaway tool loops.
 
+        Tools the caller may not use in the room where they typed the command,
+        as decided by :meth:`may_use_tool`, are left out.
+
         Subclasses can override :meth:`build_access_policy` to customize.
         """
         backend = self._backends.get(command.backend)
         if backend is None:
             return None
-        policy = self.build_access_policy(command)
-        return BackendToolset(
-            backend=backend,
-            access_policy=policy,
-            disabled_tools=set() if self._admin_authorizer(command.backend, command.source.id) else {"delete_message"},
-            on_sent=partial(self._message_callback, command.backend) if self._message_callback is not None else None,
-            max_tool_calls=self.max_tool_calls,
-            per_tool_limits=self.per_tool_limits,
-        )
+        options: dict[str, Any] = {
+            "backend": backend,
+            "access_policy": self.build_access_policy(command),
+            "on_sent": partial(self._message_callback, command.backend) if self._message_callback is not None else None,
+            "max_tool_calls": self.max_tool_calls,
+            "per_tool_limits": self.per_tool_limits,
+            **self.image_tool_options(),
+        }
+        offered = BackendToolset(**options).tool_definitions()
+        return BackendToolset(**options, disabled_tools={tool for tool in offered if not self.may_use_tool(command, tool)})
+
+    def may_use_tool(self, command: BotCommand, tool: str) -> bool:
+        """Whether the caller may use the agent tool, by the grant action ``command.<name>.tool.<tool>``.
+
+        Without a bot to decide, only ``delete_message`` is limited, to admins of the command.
+        """
+        backend, user_id, channel_id = command.backend, command.source.id, self._origin_channel_id(command)
+        if self._tool_authorizer is not None:
+            return self._tool_authorizer(backend, user_id, channel_id, tool)
+        return tool != "delete_message" or self._admin_authorizer(backend, user_id, channel_id)
+
+    @staticmethod
+    def _origin_channel_id(command: BotCommand) -> str:
+        """The room where the user typed the command, not a /room redirect target."""
+        return command.message.channel_id if command.message and command.message.channel_id else command.channel_id
+
+    def image_tool_options(self) -> dict[str, Any]:
+        """BackendToolset options for the image model and renderers in :attr:`image`, if any are set."""
+        options: dict[str, Any] = {}
+        if self.image.model is not None:
+            options["image_generator"] = self.generate_image
+        if self._image_renderers:
+            options["image_renderers"] = self._image_renderers
+        return options
+
+    async def generate_image(self, prompt: str) -> bytes:
+        """Return a PNG of ``prompt`` from the image model in :attr:`image`.
+
+        Override to use another client; raise ValueError with a reason the model can act on.
+        """
+        import base64
+
+        from openai import APIStatusError, AsyncOpenAI
+
+        model = self.image.model
+        if model is None:
+            raise ValueError("No image model is configured.")
+        client = AsyncOpenAI(api_key=os.environ.get(model.api_key_env), base_url=os.environ.get(model.base_url_env) or None)
+        try:
+            result = await client.images.generate(
+                model=model.name, prompt=prompt, size=cast(Any, model.size), quality=cast(Any, model.quality), output_format="png"
+            )
+            if not result.data or not result.data[0].b64_json:
+                raise ValueError("The image model returned no image.")
+            return base64.b64decode(result.data[0].b64_json, validate=True)
+        except APIStatusError as exc:
+            raise ValueError(f"Image generation is unavailable: the image model returned HTTP {exc.status_code}.") from None
+        finally:
+            await client.close()
 
     def build_access_policy(self, command: BotCommand) -> AccessPolicy:
         """Build the access policy for this command invocation.
@@ -493,12 +551,9 @@ class AgentCommand(ReplyCommand):
         policy allows the channel where the user typed the command (not the
         /room redirect target) and other channels the user is a member of.
         """
-        # Use the original channel where the user issued the command,
-        # not the /room-redirected destination.
-        origin_channel_id = command.message.channel_id if command.message and command.message.channel_id else command.channel_id
         return AccessPolicy(
             requesting_user=command.source,
-            invoking_channel_id=origin_channel_id,
+            invoking_channel_id=self._origin_channel_id(command),
             restrict_to_invoking_channel=False,
             require_membership=True,
             block_dm_reads=True,
@@ -1016,7 +1071,9 @@ class AgentCommandModel(BaseCommandModel):
     model_name: str = "claude-sonnet-4-6"
     mcp_servers: list[MCPServerConfig] = Field(default_factory=list)
     root_prompt: str | None = None
+    image: ImageConfig = Field(default_factory=ImageConfig)
+    """Image model and renderers the agent can use to attach images."""
 
     def create_command(self) -> AgentCommand:
         """Create the configured agent command."""
-        return self.command(model_name=self.model_name, mcp_servers=self.mcp_servers, root_prompt=self.root_prompt)
+        return self.command(model_name=self.model_name, mcp_servers=self.mcp_servers, root_prompt=self.root_prompt, image=self.image)
