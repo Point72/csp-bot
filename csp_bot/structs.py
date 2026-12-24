@@ -162,6 +162,9 @@ class BotCommand(GatewayStruct):
     burst_checked: bool = False
     """Preparation already reserved this invocation's burst-limit slot."""
 
+    authorized: bool = False
+    """Run without an access check. The bot sets it on a command a listener returned."""
+
     execution_error: str | None = None
     """A blocked invocation's error; an empty string suppresses repeated reports."""
 

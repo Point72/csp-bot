@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from chatom import Message
-from chatom.base import ReactionEvent
+from chatom.base import Interaction, ReactionEvent
 from csp import ts
 from csp_gateway import Controls
 from csp_gateway.server import (
@@ -21,8 +21,9 @@ from csp_gateway.server import (
 from pydantic import Field, model_validator
 
 from csp_bot import __version__
-from csp_bot.commands import BaseCommandModel, CommandModel
+from csp_bot.commands import BaseCommandModel, CommandModel, ListenerModel
 from csp_bot.structs import BotCommand
+from csp_bot.webhooks import WebhookEvent
 
 log = getLogger(__name__)
 
@@ -52,6 +53,12 @@ class GatewayChannels(GatewayChannelsBase):
     reactions_in: ts[ReactionEvent] = None
     """Emoji reactions added or removed on messages, from backends that report them."""
 
+    interactions_in: ts[Interaction] = None
+    """Button presses and form submissions, from backends that report them. Set only when a listener handles them."""
+
+    webhooks_in: ts[WebhookEvent] = None
+    """Payloads posted to the bot's webhooks. Set only when webhooks are configured."""
+
     messages_out: ts[Message] = None
     """Outgoing messages to backends."""
 
@@ -77,7 +84,7 @@ class CspBotGateway(BaseGateway):
     """CSP Bot Gateway with chatom integration."""
 
     settings: GatewaySettings = Field(default_factory=GatewaySettings)
-    commands: list[BaseCommandModel | CommandModel] = Field(default_factory=list)
+    commands: list[BaseCommandModel | CommandModel | ListenerModel] = Field(default_factory=list)
     deps: Any = None
 
     @model_validator(mode="before")
@@ -96,7 +103,7 @@ class CspBotGateway(BaseGateway):
         self,
         modules: list[GatewayModule] | None = None,
         channels: GatewayChannels | None = None,
-        commands: list[BaseCommandModel | CommandModel] | None = None,
+        commands: list[BaseCommandModel | CommandModel | ListenerModel] | None = None,
         deps: Any = None,
         *args,
         **kwargs,

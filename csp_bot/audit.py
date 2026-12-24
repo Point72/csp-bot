@@ -20,7 +20,7 @@ class AuditEntry:
     at: datetime
     principal: str
     action: str
-    """One of post, stage, remove, release, reject, grant, revoke, or link."""
+    """One of post, stage, remove, release, reject, grant, revoke, link, or webhook."""
     room: str
     """``backend:channel_id``, or ``*`` for actions that are not about one room."""
     allowed: bool = True

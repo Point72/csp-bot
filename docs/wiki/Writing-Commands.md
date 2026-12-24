@@ -183,3 +183,123 @@ class ConvertCommand(ReplyCommand):
 
 `/help convert` then shows the description, `Usage: /convert <value> <unit> <to>`, each argument with its type and description, and the examples.
 To write that page yourself, override `help_message()` and return a `chatom.format.FormattedMessage`; `/help` renders it for each platform.
+
+## Listen to every message in a room
+
+A command runs when someone addresses the bot.
+A listener is called for each message in its rooms, addressed to the bot or not, so it can watch a conversation and answer without being asked.
+
+**listen.py**
+
+```python
+from csp_bot.commands import CommandContext, Listener, ListenerModel
+
+
+class Greeter(Listener):
+    name: str = "greeter"
+
+    def on_message(self, ctx: CommandContext) -> str | None:
+        if "hello" in ctx.args_text.lower():
+            return f"Hello, {ctx.mention(ctx.source)}"
+
+
+class GreeterModel(ListenerModel):
+    listener: type[Listener] = Greeter
+```
+
+`ctx.args_text` is the message's plain text and `ctx.message` the message itself.
+`on_message` can be a function, a coroutine, a generator, or an async generator, and returns what a command returns: text, a `Message`, a `BotCommand`, or nothing.
+A reply without a channel goes to the room the message came from.
+
+Register it in `gateway.commands` with the commands, and name its rooms there:
+
+```yaml
+gateway:
+  commands:
+    - /commands/help
+    - _target_: listen.GreeterModel
+      rooms: ["slack:general", "symphony:Support*"]
+```
+
+Rooms are written as they are in [grants](Permissions): `*` for every room, `backend:*` for every room on a backend, or `backend:<room>`, where `<room>` is a glob matched against the channel's id and its name.
+Without `rooms`, a listener hears every room the bot is in.
+
+A listener is not subject to the bot's access rules.
+It hears people who may not use the bot, and a `BotCommand` it returns runs without an access check, because the author of the message did not ask for it.
+The bot's own messages and system messages are not delivered to listeners.
+
+### Buttons, startup, and the chat backend
+
+A listener can implement three more hooks, each given a `CommandContext` like `on_message`:
+
+- `on_interaction` is called when someone presses a button or chooses from a menu in one of its rooms, on Slack, Discord, Telegram and Symphony.
+  `ctx.interaction` is the chatom `Interaction`, `ctx.source` who made it, and `ctx.args` its values.
+  `ctx.interaction.action_id` is the action ID of the button or menu.
+  On Symphony the id of the form and the values submitted with it are in `ctx.interaction.metadata`.
+- `on_webhook` is called for each payload posted to a webhook listed in the listener's `webhooks`; see [Receiving webhooks](Advanced#receiving-webhooks).
+- `on_start` is called once for each backend the listener has rooms on, when the bot starts.
+  It runs on a worker thread, so it can take as long as it needs to catch up on what was said while the bot was down.
+
+In a command or a listener, `ctx.call` runs a coroutine on the bot's connection to the chat backend and returns a future:
+
+```python
+class Monitor(Listener):
+    name: str = "monitor"
+    background: bool = True
+
+    def on_start(self, ctx: CommandContext) -> None:
+        channels = ctx.call(lambda backend: backend.list_channels()).result(60)
+        for channel in channels:
+            history = ctx.call(lambda backend, id=channel.id: backend.fetch_messages(id, limit=200)).result(60)
+            ...
+
+    def on_interaction(self, ctx: CommandContext) -> None:
+        if ctx.interaction.action_id == "ack":
+            ctx.call(lambda backend: backend.edit_message(ctx.interaction.message_id, "Acknowledged", ctx.channel.id)).result(60)
+```
+
+A listener puts buttons on a message by returning a `Message` with `components`, and hears their presses in `on_interaction`:
+
+```python
+from chatom.format import ButtonStyle, ComponentContainer
+from csp_bot import Message
+
+
+class Approvals(Listener):
+    name: str = "approvals"
+
+    def on_message(self, ctx: CommandContext) -> Message | None:
+        if ctx.args_text.startswith("deploy"):
+            buttons = ComponentContainer().add_button("Approve", "approve").add_button("Reject", "reject", style=ButtonStyle.DANGER)
+            return Message(content=f"Deploy {ctx.args_text[7:]}?", components=buttons)
+
+    def on_interaction(self, ctx: CommandContext) -> str | None:
+        if ctx.interaction.action_id in ("approve", "reject"):
+            return f"{ctx.mention(ctx.source)} chose {ctx.interaction.action_id}"
+```
+
+The buttons are sent as Slack blocks, a Discord view, a Telegram inline keyboard, or a Symphony form. Matrix, Zulip and IRC have no buttons and send the text alone.
+A message's `embeds` are shown as embeds on Slack and Discord and as text after the content elsewhere.
+To set a message apart as a note or a warning, build it with chatom's `Callout` and `Message.from_formatted`: Symphony shows a card with a colored edge, Slack and Discord an embed with the same color, and the other backends a quote.
+
+The backend is a chatom backend, so it reads history, users, reactions and channels, and sends, edits and deletes messages.
+A message sent this way returns its id at once, which a returned message does not, but it skips the bot's rate limit, staging and sent-message catalog.
+Waiting on the future blocks the bot's event loop unless the handler is a background one, described next.
+
+## Run slow work off the bot's event loop
+
+A command or listener normally runs on the bot's event loop, and the bot handles nothing else until it returns.
+For work that takes long, such as asking a model or calling a remote service, set `background` on the `Command` or `Listener`:
+
+```python
+class Summarize(Listener):
+    name: str = "summarize"
+    background: bool = True
+
+    async def on_message(self, ctx: CommandContext) -> str:
+        return await ask_model(ctx.args_text)
+```
+
+The bot then runs the handler on a worker thread and sends what it returns when it finishes.
+Each background handler has one worker, so its messages are handled one at a time, in the order they arrived, and a slow one delays only that handler.
+A handler that raises is logged and sends nothing.

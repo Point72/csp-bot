@@ -148,7 +148,7 @@ def _coerce_response(item: Any, backend: str) -> Message | BotCommand | None:
 def execute_command_func(
     fn: Any,
     ctx: Any,
-    timeout: float = 60.0,
+    timeout: float | None = 60.0,
 ) -> list[Message | BotCommand | None]:
     """Execute a command callable and return a list of Messages.
 
@@ -161,7 +161,7 @@ def execute_command_func(
     Args:
         fn: The callable (function, bound method, generator, etc.)
         ctx: The CommandContext to pass.
-        timeout: Timeout in seconds for async operations and generators.
+        timeout: Timeout in seconds for async operations. None waits without limit.
 
     Returns:
         List of Messages/BotCommands.

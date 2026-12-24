@@ -30,6 +30,7 @@ from .framework import Command, CommandEntry, CommandModel, clear_registry, comm
 from .help import HelpCommand, HelpCommandModel
 from .images import ImageConfig, ImageModelConfig, RendererConfig
 from .legacy import LegacyCommandAdapter
+from .listener import Listener, ListenerModel
 from .management import (
     LinkCommand,
     LinkCommandModel,
@@ -66,6 +67,8 @@ __all__ = (
     "LegacyCommandAdapter",
     "LinkCommand",
     "LinkCommandModel",
+    "Listener",
+    "ListenerModel",
     "LogsCommand",
     "LogsCommandModel",
     "LookupCommand",

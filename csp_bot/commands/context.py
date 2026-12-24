@@ -6,9 +6,12 @@ decorator-based and class-based commands receive.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from concurrent.futures import Future
 from typing import Any, Generic, TypeVar
 
 from chatom import Channel, Message, User
+from chatom.base import Interaction
 from chatom.format import (
     FormattedAttachment,
     FormattedImage,
@@ -20,6 +23,7 @@ from chatom.format import (
 )
 
 Deps = TypeVar("Deps")
+T = TypeVar("T")
 
 
 class BotInfo:
@@ -53,9 +57,12 @@ class CommandContext(Generic[Deps]):
         deps: Injected dependencies.
         is_admin: Whether the source is a bot admin or an admin of this command.
         params: The arguments parsed into the command's args_model, or None.
+        interaction: For a listener's ``on_interaction``, the button press or form submission. Otherwise None.
+        webhook: For a listener's ``on_webhook``, the ``WebhookEvent``. Otherwise None.
     """
 
     __slots__ = (
+        "_call",
         "args",
         "args_text",
         "backend",
@@ -63,12 +70,14 @@ class CommandContext(Generic[Deps]):
         "channel",
         "command_name",
         "deps",
+        "interaction",
         "is_admin",
         "message",
         "params",
         "source",
         "target_positions",
         "targets",
+        "webhook",
     )
 
     def __init__(
@@ -87,6 +96,9 @@ class CommandContext(Generic[Deps]):
         is_admin: bool = False,
         params: Any = None,
         target_positions: tuple[int, ...] = (),
+        interaction: Interaction | None = None,
+        webhook: Any = None,
+        call: Callable[[Callable[[Any], Awaitable[Any]]], Future] | None = None,
     ):
         self.command_name = command_name
         self.source = source
@@ -101,6 +113,25 @@ class CommandContext(Generic[Deps]):
         self.is_admin = is_admin
         self.params = params
         self.target_positions = target_positions
+        self.interaction = interaction
+        self.webhook = webhook
+        self._call = call
+
+    def call(self, fn: Callable[[Any], Awaitable[T]]) -> Future[T]:
+        """Run ``fn(backend)`` on the bot's connection to this context's backend.
+
+        ``fn`` is a coroutine function given the connected chatom backend, for
+        reading history, users, reactions or channels, or for sending and editing
+        messages directly. Returns a future: call ``.result(timeout)`` on it, or
+        in a coroutine ``await asyncio.wrap_future(...)``. Waiting blocks the
+        bot's event loop unless the handler is a ``background`` one.
+
+        Example:
+            >>> history = ctx.call(lambda backend: backend.fetch_messages(ctx.channel.id, limit=50)).result(30)
+        """
+        if self._call is None:
+            raise RuntimeError("This context has no backend connection")
+        return self._call(fn)
 
     @property
     def target(self) -> User | None:
