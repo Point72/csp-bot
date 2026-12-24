@@ -257,7 +257,7 @@ The sent-message catalog (`/messages`) keeps `owner` and `source` for each messa
 
 ### Audit log
 
-The bot appends an entry to its audit log for each send the authorizer allows, each refused send, stage, or approval, each stage, remove, release, and reject of a staged message, each grant change, each edit or delete of a sent message, and each principal or key change made from the dashboard.
+The bot appends an entry to its audit log for each send the authorizer allows, each call to a webhook, each refused send, stage, or approval, each stage, remove, release, and reject of a staged message, each grant change, each edit or delete of a sent message, and each principal or key change made from the dashboard.
 An entry has the time, the principal, the action, the room, whether it was allowed, and the message or staging id.
 Entries are kept in the state store under the `csp_bot.audit` namespace for 365 days.
 

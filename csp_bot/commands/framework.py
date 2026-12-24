@@ -191,6 +191,10 @@ class Command(BaseModel):
     args_model: type[PydanticBaseModel] | None = None
     """If set, arguments are parsed into this model before execute(), which reads it as ``ctx.params``."""
 
+    background: bool = False
+    """Run execute() on a worker thread and send its replies when it finishes, for work too slow for the
+    bot's event loop. Invocations of the command run one at a time, in order."""
+
     def help_message(self) -> FormattedMessage:
         """Return the detailed help that ``/help <command>`` shows. Override it for a custom page."""
         return command_help_message(command_info(self.name, self))

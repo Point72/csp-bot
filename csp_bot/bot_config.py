@@ -21,6 +21,7 @@ from .backends import (
 )
 from .grants import Grant
 from .permissions import Permissions
+from .webhooks import Webhook
 
 __all__ = (
     "BackendConfig",
@@ -218,6 +219,14 @@ class BotConfig(BaseModel):
             "Exit with status 75 when a backend's session stops working and signing in again does not "
             "restore it, so a process supervisor starts the bot with a new session. The supervisor must "
             "restart the bot on a non-zero exit; without one, the bot stays down."
+        ),
+    )
+
+    webhooks: dict[str, Webhook] = Field(
+        default_factory=dict,
+        description=(
+            "Webhooks by name. Each accepts JSON at POST /api/v1/bot/webhooks/<name> from a principal granted "
+            "`webhook.<name>.send`, posts the messages of its rules, and reaches the listeners that name it."
         ),
     )
 

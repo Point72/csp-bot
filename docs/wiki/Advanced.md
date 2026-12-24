@@ -57,6 +57,73 @@ modules:
     api_key: ${oc.env:CSP_BOT_API_KEY}
 ```
 
+## Receiving webhooks
+
+The bot can be the target of another system's webhook, such as an alert manager or a build server.
+Each webhook has a name in the bot's config, and accepts any JSON at `POST /api/v1/bot/webhooks/<name>`:
+
+```yaml
+# @package _global_
+modules:
+  bot:
+    config:
+      webhooks:
+        alerts:
+          rules:
+            - when:
+                status: firing
+                alerts.0.labels.severity: "crit*"
+              room: "symphony:<channel id>"
+              template: "{alerts.0.labels.alertname}: {alerts.0.annotations.summary}"
+        builds: {}
+      grants:
+        - subjects: [alertmanager]
+          actions: [webhook.alerts.send]
+```
+
+```bash
+curl -X POST http://localhost:8000/api/v1/bot/webhooks/alerts \
+  -H 'Content-Type: application/json' \
+  -H "token: $ALERTMANAGER_API_KEY" \
+  -d '{"status": "firing", "alerts": [{"labels": {"alertname": "DiskFull", "severity": "critical"}}]}'
+```
+
+The caller must be a principal with a grant for `webhook.<name>.send`, so the bot needs csp-gateway's `MountPrincipalMiddleware`, set up as for [room grants](Configuration#room-grants).
+`admin` and `tier:write` also allow it.
+The bot answers 202 once it has taken the payload, 403 for a caller without the grant, and 404 for a webhook that is not configured.
+Each call is written to the audit log.
+
+A webhook's `rules` post messages without any code.
+Each rule whose `when` matches posts its `template` to its `room`.
+`when` maps dotted paths into the payload to a glob that the value must match, and a number in a path indexes a list.
+A rule without `when` matches every payload.
+In the template, `{dotted.path}` is replaced by that value, or by nothing when the payload has none, and the text is escaped for the room's chat platform.
+
+For anything more than that, give the payload to a [listener](Writing-Commands#listen-to-every-message-in-a-room).
+A listener receives the webhooks listed in its `webhooks`, which may be globs, in `on_webhook`:
+
+```python
+class Builds(Listener):
+    name: str = "builds"
+    background: bool = True
+
+    def on_webhook(self, ctx: CommandContext) -> Message | None:
+        build = ctx.webhook.payload
+        if build["result"] == "failed":
+            return Message(content=f"Build {build['id']} failed", channel_id="<channel id>", backend="slack")
+```
+
+```yaml
+gateway:
+  commands:
+    - _target_: builds.BuildsModel
+      webhooks: [builds]
+```
+
+`ctx.webhook` has the webhook's `name`, the `payload`, and the `principal` that posted it.
+A webhook comes from no chat room, so a message the listener returns must say its `backend` and channel.
+The payloads also tick on the gateway's `webhooks_in` channel, for other modules.
+
 ## Receiving reactions
 
 The bot publishes each emoji reaction added to or removed from a message on the

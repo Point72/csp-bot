@@ -32,18 +32,19 @@ Someone with no user id matches nothing.
 
 ### Actions
 
-| Action                                             | Tier       | Allows                                                                                  |
-| :------------------------------------------------- | :--------- | :-------------------------------------------------------------------------------------- |
-| `bot.use`                                          | read       | Talking to the bot at all                                                               |
-| `command.<name>.run`                               | read       | Running `/<name>`; a command can set a higher tier, and admin-only commands are `admin` |
-| `command.<name>.admin`                             | admin      | Running `/<name>`, its admin features, and changing its permissions                     |
-| `command.<name>.tool.<tool>`                       | the tool's | Letting the agent of `/<name>` use the tool; see [Agent tools](#agent-tools)            |
-| `bot.admin`                                        | admin      | Every `bot.` and `command.` action                                                      |
-| `room.read`                                        | read       | Reading `messages_out` for the room, and its sent messages on the dashboard             |
-| `room.post`, `room.stage`                          | write      | Sending, or staging, messages to the room over REST                                     |
-| `room.edit:own`, `room.delete:own`                 | write      | Changing one's own sent messages from the dashboard                                     |
-| `room.approve`, `room.edit:any`, `room.delete:any` | admin      | Releasing others' staged messages, changing anyone's sent messages                      |
-| `admin`                                            | admin      | Every `room.` action, approving one's own staged message, and granting rooms it covers  |
+| Action                                             | Tier       | Allows                                                                                                |
+| :------------------------------------------------- | :--------- | :---------------------------------------------------------------------------------------------------- |
+| `bot.use`                                          | read       | Talking to the bot at all                                                                             |
+| `command.<name>.run`                               | read       | Running `/<name>`; a command can set a higher tier, and admin-only commands are `admin`               |
+| `command.<name>.admin`                             | admin      | Running `/<name>`, its admin features, and changing its permissions                                   |
+| `command.<name>.tool.<tool>`                       | the tool's | Letting the agent of `/<name>` use the tool; see [Agent tools](#agent-tools)                          |
+| `bot.admin`                                        | admin      | Every `bot.` and `command.` action                                                                    |
+| `room.read`                                        | read       | Reading `messages_out` for the room, and its sent messages on the dashboard                           |
+| `room.post`, `room.stage`                          | write      | Sending, or staging, messages to the room over REST                                                   |
+| `room.edit:own`, `room.delete:own`                 | write      | Changing one's own sent messages from the dashboard                                                   |
+| `room.approve`, `room.edit:any`, `room.delete:any` | admin      | Releasing others' staged messages, changing anyone's sent messages                                    |
+| `webhook.<name>.send`                              | write      | Posting to the [webhook](Advanced#receiving-webhooks) `<name>` over REST                              |
+| `admin`                                            | admin      | Every `room.` and `webhook.` action, approving one's own staged message, and granting rooms it covers |
 
 `room.edit:any` includes `room.edit:own`, and `room.delete:any` includes `room.delete:own`.
 Any command admin may also use the bot.

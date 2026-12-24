@@ -30,6 +30,8 @@ from .commands import (
     EchoCommand,
     HelpCommand,
     LegacyCommandAdapter,
+    Listener,
+    ListenerModel,
     NoResponseCommand,
     ReplyCommand,
     ReplyToAllCommand,
@@ -47,6 +49,7 @@ from .permissions import CommandPermissions, Permissions
 from .persistence import FsspecStateStore, InMemoryStateStore, ScheduledCommandRecord, ScheduleStore, StateStore, StoredRecord
 from .structs import Backend, BotCommand, BotMessage, CommandVariant
 from .utils import format_message, get_backend_format, is_valid_url, mention_users
+from .webhooks import Webhook, WebhookEvent, WebhookRule
 
 # Alias for backwards compatibility with tests
 Channels = GatewayChannels
@@ -83,6 +86,8 @@ __all__ = (
     "IRCConfig",
     "InMemoryStateStore",
     "LegacyCommandAdapter",
+    "Listener",
+    "ListenerModel",
     "MatrixConfig",
     "Message",
     "NoResponseCommand",
@@ -101,6 +106,9 @@ __all__ = (
     "SymphonyConfig",
     "TelegramConfig",
     "User",
+    "Webhook",
+    "WebhookEvent",
+    "WebhookRule",
     "ZulipConfig",
     "__version__",
     "command",

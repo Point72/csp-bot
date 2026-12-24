@@ -74,6 +74,7 @@ _ADMIN_TOOLS = frozenset({"delete_message"})
 
 _GLOB_CHARS = set("*?[")
 _COMMAND_ACTION = re.compile(r"^command\.[^.\s]+\.(run|admin|tool\.[A-Za-z0-9_]+)$")
+_WEBHOOK_ACTION = re.compile(r"^webhook\.[^.\s]+\.send$")
 _TOOL_ACTION = re.compile(r"^command\.([^.\s]+)\.tool\.([A-Za-z0-9_]+)$")
 _RESERVED_SUBJECT_KINDS = {"group", "identity", "access"}
 
@@ -109,7 +110,7 @@ def _within(pattern: str, admin_pattern: str) -> bool:
 
 def _implying(action: str) -> set[str]:
     """The admin actions that allow `action`, even where it is denied."""
-    if action == "admin" or action.startswith("room."):
+    if action == "admin" or action.startswith(("room.", "webhook.")):
         return {"admin"}
     if action.startswith("bot."):
         return {"bot.admin"}
@@ -125,11 +126,16 @@ def _room_selector(selector: str) -> bool:
 
 
 def _valid_selector(selector: str) -> bool:
-    if selector in ("admin", "bot.use", "bot.admin") or selector in ROOM_ACTIONS or _COMMAND_ACTION.match(selector):
+    if (
+        selector in ("admin", "bot.use", "bot.admin")
+        or selector in ROOM_ACTIONS
+        or _COMMAND_ACTION.match(selector)
+        or _WEBHOOK_ACTION.match(selector)
+    ):
         return True
     if selector.startswith("tier:"):
         return selector.removeprefix("tier:") in Tier.__args__
-    return _is_glob(selector) and selector.split(".", 1)[0] in ("bot", "room", "command")
+    return _is_glob(selector) and selector.split(".", 1)[0] in ("bot", "room", "command", "webhook")
 
 
 def _valid_subject(subject: str) -> bool:
@@ -327,6 +333,8 @@ class GrantStore:
             return ROOM_ACTIONS[action]
         if action == "bot.use":
             return "read"
+        if _WEBHOOK_ACTION.match(action):
+            return "write"
         if tool := _TOOL_ACTION.match(action):
             return agent_tool_tier(tool.group(2))
         if action in ("admin", "bot.admin") or action.endswith(".admin"):

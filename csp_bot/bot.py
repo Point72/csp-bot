@@ -19,8 +19,11 @@ import re
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from csv import reader
 from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatchcase
 from functools import partial
 from io import StringIO
 from logging import getLogger
@@ -30,8 +33,8 @@ from uuid import uuid4
 
 import csp
 from chatom import BackendSessionError, Channel, IdentityMapper, LinkedIdentity, Message, User, mention_user_for_backend
-from chatom.base import ReactionEvent, parse_mentions
-from chatom.csp import BackendRunner
+from chatom.base import Interaction, ReactionEvent, parse_mentions
+from chatom.csp import BackendRunner, interaction_reader
 from chatom.format import Code, FormattedMessage, LineBreak, Text
 from croniter import croniter
 from csp import Outputs, ts
@@ -65,6 +68,7 @@ from .commands import (
 )
 from .commands.arguments import ArgumentError, parse_arguments
 from .commands.describe import command_info
+from .commands.listener import Listener
 from .commands.management import ManagementCommand, PermsCommand
 from .gateway import GatewayChannels, GatewayModule
 from .grants import GrantStore
@@ -77,6 +81,7 @@ from .structs import (
     BotMessage,
     CommandVariant,
 )
+from .webhooks import WebhookEvent, add_webhook_route
 
 log = getLogger(__name__)
 
@@ -112,6 +117,10 @@ class Bot(GatewayModule):
     _command_models: list[Any] = PrivateAttr(default_factory=list)
     _commands: dict[str, Any] = PrivateAttr(default_factory=dict)
     _aliases: dict[str, str] = PrivateAttr(default_factory=dict)
+    _listeners: list[Listener] = PrivateAttr(default_factory=list)
+    _deferred: csp.GenericPushAdapter | None = PrivateAttr(default=None)
+    _webhooks_in: csp.GenericPushAdapter | None = PrivateAttr(default=None)
+    _workers: dict[int, ThreadPoolExecutor] = PrivateAttr(default_factory=dict)
     _configs: dict[Backend, Any] = PrivateAttr(default_factory=dict)
     _adapters: dict[Backend, Any] = PrivateAttr(default_factory=dict)
     _connected_backends: dict[Backend, tuple[Any, asyncio.AbstractEventLoop]] = PrivateAttr(default_factory=dict)
@@ -426,6 +435,30 @@ class Bot(GatewayModule):
         secondary_commands = csp.unroll(response_outputs.commands)
         channels.set_channel(GatewayChannels.commands, secondary_commands)
 
+        if self._listeners:
+            interactions_in = csp.null_ts(Interaction)
+            if any(listener.handles("on_interaction") for listener in self._listeners):
+                interactions_in = self._subscribe_interactions()
+                channels.set_channel(GatewayChannels.interactions_in, interactions_in)
+            listener_outputs = self._dispatch_listeners(messages_in, interactions_in)
+            channels.set_channel(GatewayChannels.messages_out, csp.unroll(listener_outputs.messages))
+            channels.set_channel(GatewayChannels.commands, csp.unroll(listener_outputs.commands))
+
+        if self.config.webhooks:
+            self._webhooks_in = csp.GenericPushAdapter(WebhookEvent, name="csp-bot-webhooks")
+            channels.set_channel(GatewayChannels.webhooks_in, self._webhooks_in.out())
+            webhook_outputs = self._dispatch_webhooks(self._webhooks_in.out())
+            channels.set_channel(GatewayChannels.messages_out, csp.unroll(webhook_outputs.messages))
+            channels.set_channel(GatewayChannels.commands, csp.unroll(webhook_outputs.commands))
+
+        if any(listener.handles("on_start") for listener in self._listeners) or any(
+            getattr(handler, "background", False) for handler in (*self._listeners, *self._commands.values())
+        ):
+            self._deferred = csp.GenericPushAdapter(list, name="csp-bot-deferred")
+            deferred_outputs = self._emit_deferred(self._deferred.out())
+            channels.set_channel(GatewayChannels.messages_out, csp.unroll(deferred_outputs.messages))
+            channels.set_channel(GatewayChannels.commands, csp.unroll(deferred_outputs.commands))
+
         if self.config.allow_send_messages:
             # Lets a caller POST to /api/v1/send/messages_out. The gateway wires
             # the send adapter into the channel after every module has
@@ -489,6 +522,22 @@ class Bot(GatewayModule):
             reactions_in = csp.flatten([reactions_in, self._tag_reaction_backend(backend, csp.unroll(events.reactions))])
         return csp.output(messages=messages_in, reactions=reactions_in)
 
+    @csp.graph
+    def _subscribe_interactions(self) -> ts[Interaction]:
+        """Merge every adapter's interactions, each tagged with its backend. A backend that reports none never ticks."""
+        interactions_in = csp.null_ts(Interaction)
+        for backend, adapter in self._adapters.items():
+            interactions = csp.unroll(interaction_reader(backend=adapter.backend))
+            interactions_in = csp.flatten([interactions_in, self._tag_interaction_backend(backend, interactions)])
+        return interactions_in
+
+    @csp.node
+    def _tag_interaction_backend(self, backend: str, interaction: ts[Interaction]) -> ts[Interaction]:
+        if csp.ticked(interaction):
+            if not interaction.backend:
+                interaction.backend = backend
+            return interaction
+
     @csp.node
     def _tag_reaction_backend(self, backend: str, event: ts[ReactionEvent]) -> ts[ReactionEvent]:
         """Tag a reaction event with its backend."""
@@ -526,6 +575,11 @@ class Bot(GatewayModule):
                 threading.Thread(target=self._resolve_grant_rooms, name="csp-bot-grant-rooms", daemon=True).start()
         elif self._grants.grants():
             log.warning("Room grants are configured, but no BotAuthorizer is mounted, so the gateway does not apply them")
+        if self.config.webhooks:
+            if middleware is None:
+                log.warning("Webhooks are configured, but no MountPrincipalMiddleware is mounted to sign callers in; not mounting them")
+            else:
+                add_webhook_route(app.get_router("api"), self)
 
     def _resolve_grant_rooms(self) -> None:
         """Map room names in grants to channel ids, so a message addressed by id matches a grant written by name."""
@@ -775,6 +829,11 @@ class Bot(GatewayModule):
                 log.critical(f"Incomplete command type - implement all abstract methods: {model.command}")
                 raise
 
+            if isinstance(command, Listener):
+                log.info(f"Registered listener: {command.name or type(command).__name__}")
+                self._listeners.append(command)
+                continue
+
             if isinstance(command, BaseCommand):
                 command_str = command.command()
                 runner: Any = command
@@ -953,6 +1012,7 @@ class Bot(GatewayModule):
             is_admin=cmd.is_admin,
             params=cmd.params,
             target_positions=tuple(cmd.target_positions or ()),
+            call=partial(self._call_backend, cmd.backend),
         )
 
     @csp.node
@@ -994,6 +1054,205 @@ class Bot(GatewayModule):
 
             except Exception:
                 log.exception("Error processing message")
+
+    @csp.node
+    def _dispatch_listeners(self, msg: ts[Message], interaction: ts[Interaction]) -> Outputs(messages=ts[[Message]], commands=ts[[BotCommand]]):
+        """Give each incoming message and interaction to the listeners of its room."""
+        items = []
+        if csp.ticked(msg):
+            items += self._run_listeners(msg, msg.metadata.get("backend", ""))
+        if csp.ticked(interaction):
+            items += self._run_interaction_listeners(interaction)
+        messages, commands = self._split(items)
+        if messages:
+            csp.output(messages=messages)
+        if commands:
+            csp.output(commands=commands)
+
+    @csp.node
+    def _dispatch_webhooks(self, event: ts[WebhookEvent]) -> Outputs(messages=ts[[Message]], commands=ts[[BotCommand]]):
+        """Post the messages of the webhook's rules and give the payload to its listeners."""
+        if csp.ticked(event):
+            messages, commands = self._split(self._run_webhook(event))
+            if messages:
+                csp.output(messages=messages)
+            if commands:
+                csp.output(commands=commands)
+
+    def receive_webhook(self, event: WebhookEvent) -> bool:
+        """Hand a payload to the running bot. Returns False when the bot is not running."""
+        return bool(self._webhooks_in and self._webhooks_in.push_tick(event))
+
+    def _run_webhook(self, event: WebhookEvent) -> list[Message | BotCommand]:
+        """Return the messages of the rules the payload matches and what the webhook's listeners answer it with."""
+        items: list[Message | BotCommand] = [rule.message(event) for rule in self.config.webhooks[event.name].rules if rule.matches(event.payload)]
+        listeners = [
+            listener
+            for listener in self._listeners
+            if listener.handles("on_webhook") and any(fnmatchcase(event.name, pattern) for pattern in listener.webhooks)
+        ]
+        return items + self._call_listeners(
+            listeners,
+            "on_webhook",
+            "",
+            Channel(id=""),
+            source=User(id=event.principal),
+            targets=[],
+            message=None,
+            args=[],
+            args_text="",
+            webhook=event,
+        )
+
+    @csp.node
+    def _emit_deferred(self, items: ts[list]) -> Outputs(messages=ts[[Message]], commands=ts[[BotCommand]]):
+        """Output what a background handler returned. Starts the listeners that catch up, now that the engine is up."""
+        with csp.start():
+            for listener in self._listeners:
+                if listener.handles("on_start"):
+                    self._start_listener(listener)
+
+        if csp.ticked(items):
+            messages, commands = self._split(items)
+            if messages:
+                csp.output(messages=messages)
+            if commands:
+                csp.output(commands=commands)
+
+    @staticmethod
+    def _split(items: list[Message | BotCommand]) -> tuple[list[Message], list[BotCommand]]:
+        return [item for item in items if isinstance(item, Message)], [item for item in items if isinstance(item, BotCommand)]
+
+    def _defer(self, handler: Any, task: Callable[[], list[Message | BotCommand]]) -> None:
+        """Run ``task`` on the handler's worker and tick what it returns into the graph.
+
+        Each handler has one worker, so its tasks run one at a time in the order they were deferred.
+        """
+        name = getattr(handler, "name", "") or type(handler).__name__
+
+        def run() -> None:
+            try:
+                items = task()
+            except Exception:
+                log.exception(f"Error in background handler: {name}")
+                return
+            if items and not (self._deferred and self._deferred.push_tick(items)):
+                log.warning(f"Dropped {len(items)} result(s) of background handler {name}: the bot is not running")
+
+        with self._lock:
+            worker = self._workers.get(id(handler))
+            if worker is None:
+                worker = self._workers[id(handler)] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"csp-bot-{name}")
+        worker.submit(run)
+
+    def shutdown(self) -> None:
+        for worker in self._workers.values():
+            worker.shutdown(wait=False, cancel_futures=True)
+
+    def _run_listeners(self, msg: Message, backend: str) -> list[Message | BotCommand]:
+        """Return what the listeners of the message's room answer it with. A background listener answers later."""
+        if msg.is_system:
+            return []
+        channel_id = msg.channel_id or (msg.channel.id if msg.channel else "") or str((msg.metadata or {}).get("channel_id") or "")
+        channel = Channel(id=channel_id, name=msg.channel.name if msg.channel else "")
+        listeners = self._listeners_for("on_message", backend, channel)
+        if not listeners:
+            return []
+        _, _, text, mentions = self._is_message_to_bot(msg, backend)
+        bot_id = self._get_bot_id(backend) or ""
+        return self._call_listeners(
+            listeners,
+            "on_message",
+            backend,
+            channel,
+            source=msg.author or User(id=msg.author_id or ""),
+            targets=[user for user in mentions if user.id != bot_id],
+            message=msg,
+            args=text.split(),
+            args_text=text,
+        )
+
+    def _run_interaction_listeners(self, interaction: Interaction) -> list[Message | BotCommand]:
+        """Return what the listeners of the interaction's room answer it with. A background listener answers later."""
+        channel = interaction.channel or Channel(id="")
+        return self._call_listeners(
+            self._listeners_for("on_interaction", interaction.backend, channel),
+            "on_interaction",
+            interaction.backend,
+            channel,
+            source=interaction.user or User(id=""),
+            targets=[],
+            message=None,
+            args=list(interaction.values),
+            args_text=" ".join(interaction.values),
+            interaction=interaction,
+        )
+
+    def _start_listener(self, listener: Listener) -> None:
+        """Queue the listener's ``on_start`` on its worker for each backend it has rooms on."""
+        name = listener.name or type(listener).__name__
+        for backend in self._adapters:
+            if not listener.on_backend(backend):
+                continue
+            ctx = self._listener_context(
+                name, backend, Channel(id=""), source=User(id=self._get_bot_id(backend) or ""), targets=[], message=None, args=[], args_text=""
+            )
+
+            def start(ctx: CommandContext = ctx) -> list[Message | BotCommand]:
+                self._deferred.wait_for_start()
+                return self._listen(listener, "on_start", ctx)
+
+            self._defer(listener, start)
+
+    def _listener_context(self, name: str, backend: str, channel: Channel, **context: Any) -> CommandContext:
+        return CommandContext(
+            command_name=name,
+            channel=channel,
+            backend=backend,
+            bot=BotInfo(id=self._get_bot_id(backend) or "", name=self._get_bot_name(backend) or "", version=""),
+            deps=self._deps,
+            call=partial(self._call_backend, backend),
+            **context,
+        )
+
+    def _call_backend(self, backend: str, fn: Callable[[Any], Any]) -> Future:
+        """Run ``fn(connected backend)`` on the backend's connection."""
+        connection = self._ensure_backend_connected(backend)
+        if connection is None:
+            raise RuntimeError(f"Backend {backend} is not connected")
+        connected, loop = connection
+        return asyncio.run_coroutine_threadsafe(fn(connected), loop)
+
+    def _listeners_for(self, hook: str, backend: str, channel: Channel) -> list[Listener]:
+        return [listener for listener in self._listeners if listener.handles(hook) and listener.listens_to(backend, channel.id, channel.name)]
+
+    def _call_listeners(self, listeners: list[Listener], hook: str, backend: str, channel: Channel, **context: Any) -> list[Message | BotCommand]:
+        items: list[Message | BotCommand] = []
+        for listener in listeners:
+            name = listener.name or type(listener).__name__
+            ctx = self._listener_context(name, backend, channel, **context)
+            if listener.background:
+                self._defer(listener, partial(self._listen, listener, hook, ctx))
+                continue
+            try:
+                items.extend(self._listen(listener, hook, ctx))
+            except Exception:
+                log.exception(f"Error in listener: {name}")
+        return items
+
+    @staticmethod
+    def _listen(listener: Listener, hook: str, ctx: CommandContext) -> list[Message | BotCommand]:
+        """Call the listener and return its answers, addressed and marked as a listener's."""
+        timeout = None if listener.background else 60.0
+        items = [item for item in execute_command_func(getattr(listener, hook), ctx, timeout=timeout) if item is not None]
+        for item in items:
+            if isinstance(item, BotCommand):
+                item.authorized = True
+            else:
+                if item.channel is None and ctx.channel.id:
+                    item.channel = ctx.channel
+                item.metadata.setdefault("listener", ctx.command_name)
+        return items
 
     def _annotate_reply(self, item: Message, command: BotCommand) -> None:
         """Record who ran the command, whom it mentioned, and the principal linked to its author."""
@@ -1816,7 +2075,7 @@ class Bot(GatewayModule):
             return None
 
         origin = cmd.message.channel_id if cmd.message and cmd.message.channel_id else cmd.channel_id
-        if not self._may_run(cmd.backend, cmd.source.id, cmd.command, command_runner, origin):
+        if not cmd.authorized and not self._may_run(cmd.backend, cmd.source.id, cmd.command, command_runner, origin):
             log.warning("Command access denied command=%s backend=%s user=%s", cmd.command, cmd.backend, cmd.source.id)
             content = "Admin access required." if getattr(command_runner, "admin", False) else f"You are not allowed to use /{cmd.command}."
             return [Message(content=content, channel=Channel(id=origin), backend=cmd.backend, metadata={"backend": cmd.backend})]
@@ -1863,6 +2122,9 @@ class Bot(GatewayModule):
                     responses = command_runner.execute(cmd)
             elif isinstance(command_runner, Command):
                 ctx = self._build_command_context(cmd)
+                if command_runner.background:
+                    self._defer(command_runner, partial(self._run_in_background, command_runner, ctx, cmd))
+                    return None
                 responses = [r for r in execute_command_func(command_runner.execute, ctx) if r is not None]
             elif hasattr(command_runner, "handler"):
                 ctx = self._build_command_context(cmd)
@@ -1901,6 +2163,14 @@ class Bot(GatewayModule):
 
         log.debug(f"Returning {len(processed)} processed messages for {cmd.command}")
         return processed
+
+    def _run_in_background(self, runner: Command, ctx: CommandContext, cmd: BotCommand) -> list[Message | BotCommand]:
+        """Run a background command and return its replies, annotated as `_handle_commands` annotates them."""
+        items = [item for item in execute_command_func(runner.execute, ctx, timeout=None) if item is not None]
+        for item in items:
+            if isinstance(item, Message):
+                self._annotate_reply(item, cmd)
+        return items
 
     def _bot_message_to_chatom(self, bot_msg: BotMessage) -> Message:
         """Convert a BotMessage to a chatom Message."""
