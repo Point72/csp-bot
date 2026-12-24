@@ -3,7 +3,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from chatom import Channel
 from chatom.base.capabilities import Capability
@@ -30,10 +30,13 @@ class MessageChangeError(Exception):
         self.reason = reason
 
 
-def change_message(bot: "Bot", record: SentMessage, action: Literal["edit", "delete"], principal: str, content: str = "") -> SentMessage:
+def change_message(
+    bot: "Bot", record: SentMessage, action: Literal["edit", "delete"], principal: str, content: str = "", options: dict[str, Any] | None = None
+) -> SentMessage:
     """Edit or delete ``record`` on its backend, update the catalog, and audit the attempt.
 
-    ``content`` is sent as is, in the backend's native markup. Returns the updated record.
+    ``content`` is sent as is, in the backend's native markup, and ``options`` are given to the backend's
+    ``edit_message`` with it. Returns the updated record.
     """
     room = f"{record.backend}:{record.channel_id}"
 
@@ -58,7 +61,7 @@ def change_message(bot: "Bot", record: SentMessage, action: Literal["edit", "del
     log.info(
         "Message action=%s backend=%s principal=%s channel=%s message=%s", action, record.backend, principal, record.channel_id, record.native_id
     )
-    operation = asyncio.wait_for(_call(backend, record, action, content), timeout=30)
+    operation = asyncio.wait_for(_call(backend, record, action, content, options or {}), timeout=30)
     try:
         if loop.is_running():
             native_id = asyncio.run_coroutine_threadsafe(operation, loop).result()
@@ -81,12 +84,12 @@ def change_message(bot: "Bot", record: SentMessage, action: Literal["edit", "del
     return bot._sent_messages.get(record.id, record.backend)
 
 
-async def _call(backend, record: SentMessage, action: str, content: str) -> str:
+async def _call(backend, record: SentMessage, action: str, content: str, options: dict[str, Any]) -> str:
     channel = Channel(id=record.channel_id)
     if action == "delete":
         await backend.delete_message(message=record.native_id, channel=channel)
         return record.native_id
-    edited = await backend.edit_message(message=record.native_id, content=content, channel=channel)
+    edited = await backend.edit_message(message=record.native_id, content=content, channel=channel, **options)
     return edited.id or record.native_id
 
 

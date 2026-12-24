@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import queue
 import threading
+from collections.abc import Iterator
 from typing import Any
 
 from chatom import Message
@@ -176,6 +178,40 @@ def execute_command_func(
         return _run_async_function(fn, ctx, backend, timeout)
     else:
         return _run_sync_function(fn, ctx, backend)
+
+
+def stream_command_func(fn: Any, ctx: Any) -> Iterator[Message | BotCommand]:
+    """Execute a command callable and yield each response as it is produced.
+
+    For work off the bot's event loop: it waits on the callable without limit.
+    A generator's responses are yielded one at a time, so each can be sent
+    before the next is ready. An error raised by the callable is raised here,
+    after the responses it produced before it.
+    """
+    backend = getattr(ctx, "backend", "")
+
+    if inspect.isasyncgenfunction(fn):
+        produced: queue.Queue = queue.Queue()
+        ended = object()
+
+        async def drain() -> None:
+            async for item in fn(ctx):
+                if item is None:
+                    break
+                produced.put(item)
+
+        future = asyncio.run_coroutine_threadsafe(drain(), _get_event_loop())
+        future.add_done_callback(lambda _: produced.put(ended))
+        while (item := produced.get()) is not ended:
+            yield _coerce_response(item, backend)
+        future.result()
+    elif inspect.isgeneratorfunction(fn):
+        for item in fn(ctx):
+            if item is None:
+                break
+            yield _coerce_response(item, backend)
+    else:
+        yield from (item for item in execute_command_func(fn, ctx, timeout=None) if item is not None)
 
 
 def _run_sync_function(fn: Any, ctx: Any, backend: str) -> list[Message | BotCommand | None]:

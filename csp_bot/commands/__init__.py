@@ -25,7 +25,7 @@ from .base import (
 )
 from .context import BotInfo, CommandContext
 from .echo import EchoCommand, EchoCommandModel
-from .executor import execute_command_func
+from .executor import execute_command_func, stream_command_func
 from .framework import Command, CommandEntry, CommandModel, clear_registry, command, get_registered_commands
 from .help import HelpCommand, HelpCommandModel
 from .images import ImageConfig, ImageModelConfig, RendererConfig
@@ -94,6 +94,7 @@ __all__ = (
     "execute_command_func",
     "get_registered_commands",
     "mention_user",
+    "stream_command_func",
 )
 
 try:

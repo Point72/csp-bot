@@ -38,6 +38,8 @@ class SentMessage:
     """How the message came to be sent: command, api, or staged."""
     content: str = ""
     """The full message text as the bot sent it, in the backend's native markup."""
+    key: str = ""
+    """The key its sender gave the message, by which a later message with the same key changes it."""
 
 
 class SentMessageStore:
@@ -82,6 +84,7 @@ class SentMessageStore:
                 owner=str(original.metadata.get("owner", "")),
                 source=str(original.metadata.get("source", "")),
                 content=original.content or "",
+                key=str(original.metadata.get("key", "")),
             )
             self._store.put(self.namespace, key, record)
             records = sorted(self._store.records(self.namespace), key=lambda item: (item.value.posted_at, item.key), reverse=True)
@@ -93,6 +96,10 @@ class SentMessageStore:
     def get(self, message_id: str, backend: str) -> SentMessage | None:
         record = self._store.get(self.namespace, message_id)
         return record if isinstance(record, SentMessage) and record.backend == backend else None
+
+    def keyed(self, backend: str, channel_id: str, key: str) -> SentMessage | None:
+        """The newest message in the channel that was sent with ``key`` and is not deleted."""
+        return next((r for r in self.records() if r.key == key and r.backend == backend and r.channel_id == channel_id and not r.deleted), None)
 
     def page(
         self,

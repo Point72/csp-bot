@@ -73,7 +73,7 @@ modules:
             - when:
                 status: firing
                 alerts.0.labels.severity: "crit*"
-              room: "symphony:<channel id>"
+              room: "symphony:Operations"
               template: "{alerts.0.labels.alertname}: {alerts.0.annotations.summary}"
         builds: {}
       grants:
@@ -97,7 +97,24 @@ A webhook's `rules` post messages without any code.
 Each rule whose `when` matches posts its `template` to its `room`.
 `when` maps dotted paths into the payload to a glob that the value must match, and a number in a path indexes a list.
 A rule without `when` matches every payload.
+`room` is `backend:` and then the channel's id or its name. The bot looks names up when it starts, and takes a room it cannot find by that exact name as a channel id.
 In the template, `{dotted.path}` is replaced by that value, or by nothing when the payload has none, and the text is escaped for the room's chat platform.
+
+A rule with `stage: true` holds its message as a staged message until someone with `approve` on its room releases it, as for a message [staged over REST](Configuration#room-grants). It needs `allow_send_messages`.
+
+Some senders cannot send an API key but sign the body with a shared secret, as GitHub does.
+Give such a webhook a `secret`, and have the sender post to `/bot/webhooks/<name>`, outside `/api/v1`:
+
+```yaml
+webhooks:
+  pushes:
+    secret: ${oc.env:PUSHES_WEBHOOK_SECRET}
+    signature_header: X-Hub-Signature-256  # the default
+```
+
+The signature is the hex HMAC-SHA256 of the body with the secret, with or without `sha256=` in front.
+A request whose signature matches needs no grant and is recorded as the principal `webhook:<name>`. Any other is answered 401.
+A webhook without a secret takes no signed requests.
 
 For anything more than that, give the payload to a [listener](Writing-Commands#listen-to-every-message-in-a-room).
 A listener receives the webhooks listed in its `webhooks`, which may be globs, in `on_webhook`:

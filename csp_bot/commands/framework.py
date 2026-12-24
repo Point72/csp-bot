@@ -33,7 +33,7 @@ _COMMAND_REGISTRY: dict[str, CommandEntry] = {}
 class CommandEntry:
     """Internal registry entry for a command."""
 
-    __slots__ = ("aliases", "args_model", "backends", "category", "examples", "handler", "help", "is_class", "name", "summary", "usage")
+    __slots__ = ("aliases", "args_model", "backends", "background", "category", "examples", "handler", "help", "is_class", "name", "summary", "usage")
 
     def __init__(
         self,
@@ -48,7 +48,9 @@ class CommandEntry:
         category: str = "",
         examples: tuple[str, ...] = (),
         args_model: type[PydanticBaseModel] | None = None,
+        background: bool = False,
     ):
+        self.background = background
         self.aliases = aliases
         self.summary = summary
         self.category = category
@@ -73,6 +75,7 @@ def command(
     category: str = "",
     examples: tuple[str, ...] = (),
     args_model: type[PydanticBaseModel] | None = None,
+    background: bool = False,
 ) -> Callable:
     """Decorator to register a function as a bot command.
 
@@ -94,6 +97,8 @@ def command(
         category: Heading the command is listed under in /help.
         examples: Example invocations shown by /help <command>.
         args_model: Model the arguments are parsed into, read as ``ctx.params``.
+        background: Run the function on a worker thread and send its replies as it
+            produces them, for work too slow for the bot's event loop.
 
     Returns:
         The original function, registered in the global command registry.
@@ -118,6 +123,7 @@ def command(
             category=category,
             examples=tuple(examples),
             args_model=args_model,
+            background=background,
         )
         _COMMAND_REGISTRY[name] = entry
         # Stash metadata on the function for introspection
@@ -192,8 +198,8 @@ class Command(BaseModel):
     """If set, arguments are parsed into this model before execute(), which reads it as ``ctx.params``."""
 
     background: bool = False
-    """Run execute() on a worker thread and send its replies when it finishes, for work too slow for the
-    bot's event loop. Invocations of the command run one at a time, in order."""
+    """Run execute() on a worker thread and send its replies as it produces them, for work too slow for
+    the bot's event loop. Invocations of the command run one at a time, in order."""
 
     def help_message(self) -> FormattedMessage:
         """Return the detailed help that ``/help <command>`` shows. Override it for a custom page."""

@@ -284,12 +284,45 @@ To set a message apart as a note or a warning, build it with chatom's `Callout` 
 
 The backend is a chatom backend, so it reads history, users, reactions and channels, and sends, edits and deletes messages.
 A message sent this way returns its id at once, which a returned message does not, but it skips the bot's rate limit, staging and sent-message catalog.
+To change a message later without holding its id, give it a key, as described next.
 Waiting on the future blocks the bot's event loop unless the handler is a background one, described next.
+
+## Change a message the handler sent before
+
+A returned message with a `key` in its metadata stands for one message in its room.
+The first one with a key is sent.
+A later one with the same key in the same room edits that message instead of being sent:
+
+```python
+class Issues(Listener):
+    name: str = "issues"
+
+    def on_message(self, ctx: CommandContext) -> Message | None:
+        if ctx.args_text.startswith("issue "):
+            issue = ctx.args_text.split()[1]
+            button = ComponentContainer().add_button("Acknowledge", f"ack-{issue}")
+            return Message(content=f"{issue} is waiting", components=button, metadata={"key": issue})
+
+    def on_interaction(self, ctx: CommandContext) -> Message | None:
+        if ctx.interaction.action_id.startswith("ack-"):
+            issue = ctx.interaction.action_id.removeprefix("ack-")
+            return Message(content=f"{issue} acknowledged by {ctx.source.name}", metadata={"key": issue})
+```
+
+`key_action` in the metadata says what a message with a key does when one was sent before:
+
+- `edit`, the default, edits the earlier message in place. An edit notifies nobody.
+- `replace` sends the message and deletes the earlier one, so the room sees it as new.
+- `delete` deletes the earlier message and sends nothing.
+
+The key is remembered in the sent-message catalog, so it still finds its message after a restart when the bot has a state store.
+Each edit and delete is written to the audit log under the listener's name, or under the principal linked to whoever ran the command.
+A message with a key waits while the one before it is being sent, and if several wait, only the latest is kept.
 
 ## Run slow work off the bot's event loop
 
 A command or listener normally runs on the bot's event loop, and the bot handles nothing else until it returns.
-For work that takes long, such as asking a model or calling a remote service, set `background` on the `Command` or `Listener`:
+For work that takes long, such as asking a model or calling a remote service, set `background` on the `Command` or `Listener`, pass `background=True` to `@command`, or set `background = True` on a legacy `BaseCommand`:
 
 ```python
 class Summarize(Listener):
@@ -300,6 +333,7 @@ class Summarize(Listener):
         return await ask_model(ctx.args_text)
 ```
 
-The bot then runs the handler on a worker thread and sends what it returns when it finishes.
+The bot then runs the handler on a worker thread and sends what it returns.
+A generator's messages are sent one at a time as it yields them, so it can report progress before it finishes.
 Each background handler has one worker, so its messages are handled one at a time, in the order they arrived, and a slow one delays only that handler.
-A handler that raises is logged and sends nothing.
+A handler that raises is logged, and what it yielded before that is still sent.

@@ -9,10 +9,12 @@ import csp
 import pytest
 from chatom.base import Channel, Interaction, User
 from chatom.format import ComponentContainer
+from csp import ts
 
 from csp_bot import Bot, BotConfig, Message
 from csp_bot.bot_config import SlackConfig
-from csp_bot.commands import Command, CommandModel, Listener, ListenerModel
+from csp_bot.commands import Command, CommandModel, Listener, ListenerModel, command, get_registered_commands
+from csp_bot.commands.base import ReplyCommand
 from csp_bot.structs import BotCommand, CommandVariant
 
 
@@ -190,17 +192,27 @@ class SlowCommand(Command):
         return f"done on {threading.current_thread().name}"
 
 
-def _run_deferred(bot: Bot, trigger) -> dict:
-    """Run the bot's deferred output in real time, calling ``trigger`` once the engine has started."""
+@csp.node
+def _produced(message: ts[Message], command: ts[BotCommand], total: int) -> ts[bool]:
+    """Tick once ``total`` messages and commands have ticked."""
+    with csp.state():
+        s_seen = 0
+    s_seen += csp.ticked(message) + csp.ticked(command)
+    if s_seen >= total:
+        return True
+
+
+def _run_deferred(bot: Bot, trigger, items: int = 1) -> dict:
+    """Run the bot's deferred output in real time until it has produced ``items``, calling ``trigger`` once the engine has started."""
     bot._deferred = csp.GenericPushAdapter(list)
 
     @csp.graph
     def graph():
         outputs = bot._emit_deferred(bot._deferred.out())
-        messages = csp.unroll(outputs.messages)
+        messages, commands = csp.unroll(outputs.messages), csp.unroll(outputs.commands)
         csp.add_graph_output("messages", messages)
-        csp.add_graph_output("commands", csp.unroll(outputs.commands))
-        csp.stop_engine(messages)
+        csp.add_graph_output("commands", commands)
+        csp.stop_engine(_produced(messages, commands, items))
 
     def start():
         bot._deferred.wait_for_start(5)
@@ -217,7 +229,7 @@ def test_background_listener_answers_from_a_worker():
     bot = _bot(ListenerModel(listener=Slow))
     returned = []
 
-    result = _run_deferred(bot, lambda: returned.append(bot._run_listeners(_message(), "slack")))
+    result = _run_deferred(bot, lambda: returned.append(bot._run_listeners(_message(), "slack")), items=2)
 
     assert returned == [[]]
     assert [(m.content, m.channel.id) for _, m in result["messages"]] == [("first just chatting on csp-bot-slow_0", "C1")]
@@ -234,6 +246,90 @@ def test_background_command_replies_from_a_worker():
 
     assert returned == [None]
     assert [(m.content, m.metadata["requested_by"]) for _, m in result["messages"]] == [("done on csp-bot-async-loop", "U1")]
+
+
+def test_background_generator_sends_each_item_as_it_is_yielded():
+    waiting = threading.Event()
+
+    class Stepwise(Listener):
+        name: str = "stepwise"
+        background: bool = True
+
+        async def on_message(self, ctx):
+            yield "started"
+            # The first answer is sent while the listener is still working
+            await asyncio.to_thread(waiting.wait, 5)
+            yield "finished"
+
+    bot = _bot(ListenerModel(listener=Stepwise))
+    result = _run_deferred(bot, lambda: bot._run_listeners(_message(), "slack"))
+    still_working = not waiting.is_set()
+    waiting.set()
+
+    assert [m.content for _, m in result["messages"]] == ["started"]
+    assert still_working
+
+
+def test_failing_background_generator_keeps_what_it_yielded(caplog):
+    class Breaks(Listener):
+        name: str = "breaks"
+        background: bool = True
+
+        def on_message(self, ctx):
+            yield "before the error"
+            raise RuntimeError("boom")
+
+    bot = _bot(ListenerModel(listener=Breaks))
+    result = _run_deferred(bot, lambda: bot._run_listeners(_message(), "slack"))
+    bot._workers[id(bot._listeners[0])].shutdown(wait=True)
+
+    assert [m.content for _, m in result["messages"]] == ["before the error"]
+    assert "Error in background handler: breaks" in caplog.text
+
+
+def test_background_function_command_replies_from_a_worker():
+    @command(name="slowfn", background=True)
+    def slowfn(ctx):
+        return f"done on {threading.current_thread().name}"
+
+    bot = _bot()
+    bot._commands["slowfn"] = get_registered_commands()["slowfn"]
+    origin = SimpleNamespace(source=User(id="U1"), channel=Channel(id="C1", name="general"), backend="slack", message=_message())
+    returned = []
+
+    result = _run_deferred(bot, lambda: returned.append(bot._execute_command(_command(origin, "slowfn"))))
+
+    assert returned == [None]
+    assert [(m.content, m.metadata["requested_by"]) for _, m in result["messages"]] == [("done on csp-bot-slowfn_0", "U1")]
+
+
+def test_background_legacy_command_replies_from_a_worker():
+    class SlowLegacy(ReplyCommand):
+        background = True
+
+        def command(self) -> str:
+            return "slowlegacy"
+
+        def name(self) -> str:
+            return "slowlegacy"
+
+        def help(self) -> str:
+            return "Replies from a worker"
+
+        def execute(self, command):
+            return Message(content=f"done on {threading.current_thread().name}", channel=command.channel, backend=command.backend)
+
+    bot = _bot()
+    bot._commands["slowlegacy"] = SlowLegacy()
+    origin = SimpleNamespace(source=User(id="U1"), channel=Channel(id="C1", name="general"), backend="slack", message=_message())
+    returned = []
+
+    result = _run_deferred(bot, lambda: returned.append(bot._execute_command(_command(origin, "slowlegacy"))))
+
+    assert returned == [None]
+    assert [(m.content, m.metadata["backend"], m.metadata["requested_by"]) for _, m in result["messages"]] == [
+        ("done on csp-bot-slowlegacy_0", "slack", "U1")
+    ]
 
 
 def test_failing_background_listener_is_logged(caplog):
