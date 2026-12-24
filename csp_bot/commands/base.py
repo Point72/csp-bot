@@ -40,6 +40,10 @@ class BaseCommand(ABC):
     admin: bool = False
     """Only management admins may run the command, and only they see it in /help."""
 
+    background: bool = False
+    """Run execute() on a worker thread and send its replies when it returns, for work too slow for
+    the bot's event loop."""
+
     tier: Literal["read", "write", "admin"] = "read"
     """How much running the command can change, for `tier:` grant selectors. Admin-only commands are `admin`."""
 

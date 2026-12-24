@@ -226,7 +226,8 @@ class BotConfig(BaseModel):
         default_factory=dict,
         description=(
             "Webhooks by name. Each accepts JSON at POST /api/v1/bot/webhooks/<name> from a principal granted "
-            "`webhook.<name>.send`, posts the messages of its rules, and reaches the listeners that name it."
+            "`webhook.<name>.send`, or at POST /bot/webhooks/<name> signed with its secret, posts the messages "
+            "of its rules, and reaches the listeners that name it."
         ),
     )
 
@@ -239,3 +240,10 @@ class BotConfig(BaseModel):
             "should be enabled deliberately and only with authentication configured."
         ),
     )
+
+    @model_validator(mode="after")
+    def _staged_webhook_rules_need_staging(self) -> "BotConfig":
+        staged = sorted({rule.room for webhook in self.webhooks.values() for rule in webhook.rules if rule.stage})
+        if staged and not self.allow_send_messages:
+            raise ValueError(f"Webhook rules for {staged} stage their messages, which needs allow_send_messages")
+        return self

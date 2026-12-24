@@ -49,8 +49,8 @@ class Listener(BaseModel):
     """Names of the webhooks whose payloads ``on_webhook`` receives. A name may be a glob."""
 
     background: bool = False
-    """Run on_message() on a worker thread and send its answers when it finishes, for work too slow for
-    the bot's event loop. The listener's messages are handled one at a time, in order."""
+    """Run on_message() on a worker thread and send its answers as it produces them, for work too slow
+    for the bot's event loop. The listener's messages are handled one at a time, in order."""
 
     @field_validator("rooms")
     @classmethod
